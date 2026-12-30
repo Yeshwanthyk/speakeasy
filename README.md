@@ -14,7 +14,7 @@
 - **Meetings.** Turn on Settings → Meetings, then choose **Record Meeting**, or accept the offer when Zoom, Teams, FaceTime, Slack, or a browser call starts using the microphone (macOS 14.2+). Speakeasy records your microphone and, with Screen Recording access, the other side, for as long as the call runs. It transcribes as you go and saves a transcript labeled You/Them with talk time, likely action items, and, on macOS 26 with Apple Intelligence, a short summary.
 - **Fast.** On an M4 Pro, the default model transcribes a short clip in about 20 ms once loaded.
 - **Recoverable.** Each transcript is saved before it is pasted. If a paste fails, copy or paste it again from the menu bar.
-- **Corrections.** Add replacements like "cube control → kubectl". They apply to every dictation after you save them.
+- **Corrections.** Add replacements like "cube control → kubectl". They apply to every dictation after you save them. Both Parakeet models and TinyASR also listen for the words you teach this way.
 - **Show, don't describe.** While dictating, hold **Shift** and move the pointer to draw on the screen, or Shift-click to pin a point; Shift-click a mark to remove it. Clicks and scrolls still reach your apps, and scrolling fades the marks so they never sit on the wrong content. When you stop, Speakeasy pastes your transcript split per mark (`#1 (0:05) "…"`) into the front app, with the path to a contact sheet of cropped screenshots that carry the same number and time, so a coding agent can open it. Turn it on from the menu with **Enable Draw While Dictating…** (macOS 14+, needs Screen Recording access). Without a mark, dictation works as before.
 
 ## Models

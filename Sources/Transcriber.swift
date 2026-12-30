@@ -4,6 +4,8 @@ protocol Transcriber: Sendable {
     func transcribe(samples: ContiguousArray<Float>) throws -> String
     func transcribe(samples: ContiguousArray<Float>, runID: UInt64) throws -> String
     func cancel(runID: UInt64)
+    /// Words to lean towards from the next run on. Returns at once.
+    func expect(words: [String])
     func warmUp(runID: UInt64) throws
     func warmUp() async throws
     func transcribeWithTimings(samples: ContiguousArray<Float>, runID: UInt64) throws -> (String, NativeASRTimings?)
@@ -15,6 +17,8 @@ extension Transcriber {
     }
 
     func cancel(runID: UInt64) {}
+
+    func expect(words: [String]) {}
 }
 
 /// Startup and model-switch warmups use this reserved run ID. Nothing cancels

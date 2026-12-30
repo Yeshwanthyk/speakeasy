@@ -69,11 +69,14 @@ struct TranscriptPostProcessor: Sendable {
     /// Optional deterministic term rescue that runs before commands and
     /// exact corrections; nil keeps the pipeline byte-identical to before.
     private let phoneticCorrector: PhoneticCorrector?
+    /// What the speech model should lean towards when it hears it.
+    let expectedWords: [String]
 
     init() {
         self.commandMatcher = CompiledMatcher(rules: Self.commandRules)
         self.correctionMatcher = CompiledMatcher(rules: [])
         self.phoneticCorrector = nil
+        self.expectedWords = []
     }
 
     init(corrections: [TranscriptCorrection]) throws {
@@ -139,6 +142,24 @@ struct TranscriptPostProcessor: Sendable {
         self.commandMatcher = CompiledMatcher(rules: Self.commandRules)
         self.correctionMatcher = CompiledMatcher(rules: rules)
         self.phoneticCorrector = try PhoneticCorrector(terms: phoneticTerms)
+        self.expectedWords = Self.expectedWords(for: corrections)
+    }
+
+    /// The names and terms the dictionary writes. Everyday words are left out,
+    /// the model knows them, and so are sentences and very short words, which
+    /// would match too much.
+    static func expectedWords(for corrections: [TranscriptCorrection]) -> [String] {
+        var seen: Set<String> = []
+        return corrections.compactMap { correction in
+            let words = correction.written.split(whereSeparator: \.isWhitespace)
+            let written = words.joined(separator: " ")
+            guard correction.isEnabled,
+                  (1...3).contains(words.count),
+                  written.count >= 3,
+                  !PhoneticCorrector.commonWords.contains(written.lowercased()),
+                  seen.insert(written).inserted else { return nil }
+            return written
+        }
     }
 
     /// Phonetic terms derived from the user's exact corrections for the

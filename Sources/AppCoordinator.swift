@@ -310,6 +310,7 @@ final class AppCoordinator: @unchecked Sendable {
         self.transcriptionQueue = transcriptionQueue
         self.nativeClock = nativeClock
         self.rewarmThresholdNs = UInt64(max(0, rewarmThreshold) * 1_000_000_000)
+        transcriber.expect(words: transcriptPostProcessor.expectedWords)
 
         audioCapture.setEventHandler { [weak self] event in
             self?.handleAudioCaptureEvent(event)
@@ -472,6 +473,7 @@ final class AppCoordinator: @unchecked Sendable {
             if let self {
                 self.stateLock.withLock {
                     self.transcriptPostProcessor = nextProcessor
+                    self.transcriber.expect(words: nextProcessor.expectedWords)
                 }
             }
             return true
@@ -2293,6 +2295,7 @@ final class AppCoordinator: @unchecked Sendable {
 
                 let previousTranscriber = transcriber
                 transcriber = newTranscriber
+                newTranscriber.expect(words: transcriptPostProcessor.expectedWords)
                 currentASRModelKind = kind
                 warmupState = .ready
                 activeModelSwitchID = nil

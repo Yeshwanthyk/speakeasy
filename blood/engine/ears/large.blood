@@ -216,6 +216,19 @@ fn Large.all_written(m: Large, x: [f32]) -> Vec<ears.text.Word> needs { ears.car
     out
 }
 
+/// Expects these words, when it is a model that can.
+pub fn Large.expect(mut m: Large, words: [str]) {
+    m.kind = match move m.kind {
+        .Fast(f) => {
+            f.expect(words)
+            .Fast(f)
+        },
+        .Whisper(w) => .Whisper(w),
+        .Canary(c) => .Canary(c),
+        .Cohere(c) => .Cohere(c),
+    }
+}
+
 /// The same for a model that does not say when: all its words, over the piece from end to end.
 fn Large.written(m: Large, x: [f32], a: u64, b: u64) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
     let out: Vec<ears.text.Word> = []

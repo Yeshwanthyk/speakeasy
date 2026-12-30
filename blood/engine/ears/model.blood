@@ -78,6 +78,8 @@ pub struct Model {
     /// Speech starts above `vad_on` and ends at or below `vad_off`.
     pub vad_on: f32,
     pub vad_off: f32,
+    /// Words to expect, for each language.
+    vocab: Vec<ears.vocab.Vocab>,
 }
 
 /// Most tokens on one frame.
@@ -266,6 +268,8 @@ struct Hyp {
     toks: Vec<Token>,
     /// The last token is not in `mem` yet.
     waits: bool,
+    /// Its place in the words to expect.
+    at: u64,
 }
 
 /// What the joiner sees: tanh(sound + text), a row for each hypothesis.
@@ -358,8 +362,8 @@ fn same(a: [Token], b: [Token]) -> bool {
     true
 }
 
-fn Hyp.with(h: Hyp, c: Choice, id: u32, frame: u64) -> Hyp {
-    let n = Hyp { mem: h.mem.clone(), logp: c.score, toks: h.toks.clone(), waits: h.waits }
+fn Hyp.with(h: Hyp, v: ears.vocab.Vocab, c: Choice, id: u32, frame: u64) -> Hyp {
+    let n = Hyp { mem: h.mem.clone(), logp: c.score, toks: h.toks.clone(), waits: h.waits, at: v.after(h.at, c.k) }
     if id != 0 {
         n.toks.push(Token { id, frame, logp: c.lp })
         n.waits = true
@@ -407,7 +411,7 @@ fn Model.beam_frames(m: Model, enc: [f32], t: u64, lang: u64, beam: u64) -> Vec<
     let ep = m.j_enc.apply(enc, t)
     let jd = m.j_enc.n()
     let hyps = Vec.new<Hyp>()
-    hyps.push(Hyp { mem: m.memory(lang), logp: 0.0, toks: Vec.new(), waits: false })
+    hyps.push(Hyp { mem: m.memory(lang), logp: 0.0, toks: Vec.new(), waits: false, at: 0 })
     let seen = Seen { ids: Vec.new(), rows: Vec.new() }
     let blank = best_blank(m.outs[lang].ids)
     for i in 0..t {
@@ -428,17 +432,21 @@ fn Model.beam_frames(m: Model, enc: [f32], t: u64, lang: u64, beam: u64) -> Vec<
             continue
         }
         let best = Vec.new<Choice>()
-        for hi in 0..nh { choose(mut best, lg[hi * vn..(hi + 1) * vn], sums[hi], hyps[hi].logp, hi, beam) }
+        for hi in 0..nh {
+            m.vocab[lang].favour(hyps[hi].at, mut lg[hi * vn..(hi + 1) * vn])
+            choose(mut best, lg[hi * vn..(hi + 1) * vn], sums[hi], hyps[hi].logp, hi, beam)
+        }
         let next = Vec.new<Hyp>()
-        for c in best { if c.score >= best[0].score - FAR { put(mut next, hyps[c.hyp].with(c, m.outs[lang].ids[c.k], i)) } }
+        for c in best { if c.score >= best[0].score - FAR { put(mut next, hyps[c.hyp].with(m.vocab[lang], c, m.outs[lang].ids[c.k], i)) } }
         m.advance_all(mut next, mut seen)
         hyps = next
     }
-    best_text(hyps)
+    best_text(mut hyps, m.vocab[lang])
 }
 
-fn best_text(hyps: [Hyp]) -> Vec<Token> {
+fn best_text(mut hyps: Vec<Hyp>, vocab: ears.vocab.Vocab) -> Vec<Token> {
     if hyps.len() == 0 { return Vec.new() }
+    for i in 0..hyps.len() { hyps[i].logp -= vocab.owed(hyps[i].at) }
     let b: u64 = 0
     for i in 1..hyps.len() { if hyps[i].logp >= hyps[b].logp { b = i } }
     hyps[b].toks.clone()
@@ -464,7 +472,7 @@ fn Model.beam_spans(m: Model, dur: ears.linear.Linear, enc: [f32], t: u64, lang:
     let done = Vec.new<Hyp>()
     // the best text that waits at each frame
     let tops = Vec.filled<f32>(t, -std.f32.MAX)
-    at[0].push(Hyp { mem: m.memory(lang), logp: 0.0, toks: Vec.new(), waits: false })
+    at[0].push(Hyp { mem: m.memory(lang), logp: 0.0, toks: Vec.new(), waits: false, at: 0 })
     for i in 0..t {
         let cur = std.mem.take(mut at[i])
         for _ in 0..MOST_STILL + 1 {
@@ -485,10 +493,12 @@ fn Model.beam_spans(m: Model, dur: ears.linear.Linear, enc: [f32], t: u64, lang:
             let vn = lg.len() / nh
             let dn = ld.len() / nh
             for hi in 0..nh {
+                let sum = ears.num.log_sum_exp(lg[hi * vn..(hi + 1) * vn], ears.num.largest(lg[hi * vn..(hi + 1) * vn]))
+                m.vocab[lang].favour(cur[hi].at, mut lg[hi * vn..(hi + 1) * vn])
                 let logit = lg[hi * vn..(hi + 1) * vn]
                 let ls = log_shares(ld[hi * dn..(hi + 1) * dn])
                 let top = Vec.new<Choice>()
-                choose(mut top, logit, ears.num.log_sum_exp(logit, ears.num.largest(logit)), 0.0, hi, beam)
+                choose(mut top, logit, sum, 0.0, hi, beam)
                 // every length for each of the best tokens; `hyp` holds the length here
                 let best = Vec.new<Choice>()
                 for c in top {
@@ -498,7 +508,7 @@ fn Model.beam_spans(m: Model, dur: ears.linear.Linear, enc: [f32], t: u64, lang:
                     }
                 }
                 for c in best {
-                    let h = cur[hi].with(c, m.outs[lang].ids[c.k], i)
+                    let h = cur[hi].with(m.vocab[lang], c, m.outs[lang].ids[c.k], i)
                     if c.hyp == 0 {
                         put(mut stay, h)
                     } else if i + c.hyp >= t {
@@ -515,7 +525,7 @@ fn Model.beam_spans(m: Model, dur: ears.linear.Linear, enc: [f32], t: u64, lang:
         m.advance_all(mut cur, mut seen)
         for h in cur { if i + 1 >= t { put(mut done, h.clone()) } else { put(mut at[i + 1], h.clone()) } }
     }
-    best_text(done)
+    best_text(mut done, m.vocab[lang])
 }
 
 // ---- whole pieces of sound
@@ -538,6 +548,16 @@ pub fn Model.encode(m: Model, audio: [f32], lang: u64) -> Option<(Vec<f32>, u64)
         }
         .Zap(z) => .Some(z.encode(feats, t, v, 0, 0))
     }
+}
+
+/// For each letter of a word to expect. Up to 2 is safe; at 2.5 "shout" is taken for "scout".
+const GAIN: f32 = 1.5
+
+/// Expects these words in one language.
+pub fn Model.expect(mut m: Model, words: [str], lang: u64) {
+    let outputs: Vec<str> = []
+    for id in m.outs[lang].ids { outputs.push(m.pieces[id].clone()) }
+    m.vocab[lang] = ears.vocab.Vocab.new(words, outputs, best_blank(m.outs[lang].ids), GAIN)
 }
 
 pub fn add_to_rows(mut x: [f32], v: [f32]) {
@@ -785,6 +805,8 @@ pub fn Model.load(move file: Vec<u8>) -> Model needs { std.tasks.Tasks } fails {
     let vad_on = on ?? 0.5
     let vad_off = prob(w, "vad_off")? ?? (if on is .Some(_) { vad_on * 0.7 } else { 0.35 })
     if vad_off > vad_on { fail ears.tensors.Wrong { why: "model file: a threshold is out of range" } }
+    let vocab: Vec<ears.vocab.Vocab> = []
+    for _ in 0..n { vocab.push(ears.vocab.Vocab.none()) }
     Model {
         head: Head.load(w, enc_dim, dec_dim)?,
         enc,
@@ -809,6 +831,7 @@ pub fn Model.load(move file: Vec<u8>) -> Model needs { std.tasks.Tasks } fails {
         langs,
         vad_on,
         vad_off,
+        vocab,
     }
 }
 

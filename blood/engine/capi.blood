@@ -40,6 +40,15 @@ fn opened(path: [u8], vad: [u8]) -> ears.any.Model needs { ears.card.Cards, std.
     }
 }
 
+/// Words to expect in what is heard from now on, one on each line. False: they are not UTF-8.
+@export("speakeasy_expect") pub fn expect(engine: u64, words: [u8]) -> bool {
+    let all = std.text.from_utf8_slice(words) catch { _ => return false }
+    std.hot.try_with_box_mut<Engine, bool>(engine, |mut e| {
+        e.model.expect(all.split("\n"), "en")
+        true
+    }) ?? false
+}
+
 /// Hears the English in `x` (16 kHz, one channel). False: that failed.
 @export("speakeasy_hear") pub fn hear(engine: u64, x: [f32]) -> bool {
     provide { std.tasks.PoolTasks, ears.par.Few(THREADS), ears.card.Metal, ears.card.Cards.Mac } {

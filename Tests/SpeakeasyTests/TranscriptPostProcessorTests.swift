@@ -2,6 +2,22 @@ import XCTest
 @testable import Speakeasy
 
 final class TranscriptPostProcessorTests: XCTestCase {
+    func testExpectedWordsAreTheNamesTheDictionaryWrites() throws {
+        let processor = try TranscriptPostProcessor(corrections: [
+            .init(heard: "work tree", written: "worktree"),
+            .init(heard: "work three", written: "worktree"),
+            .init(heard: "cloud code", written: " Claude  Code "),
+            .init(heard: "Tailscale", written: "Tailscale"),
+            .init(heard: "word", written: "Work"),
+            .init(heard: "um", written: ""),
+            .init(heard: "pee are", written: "PR"),
+            .init(heard: "my address", written: "one two three four"),
+            .init(heard: "off", written: "Hetzner", isEnabled: false)
+        ])
+
+        XCTAssertEqual(processor.expectedWords, ["worktree", "Claude Code", "Tailscale"])
+    }
+
     func testStageChangesAreOrderedAndIdentityHasNone() throws {
         let processor = try TranscriptPostProcessor(corrections: [
             TranscriptCorrection(heard: "kudo", written: "CUDA")
