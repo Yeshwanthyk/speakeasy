@@ -53,9 +53,8 @@ impl EnvironmentFingerprint {
             memory_bytes: command_output("sysctl", &["-n", "hw.memsize"])
                 .and_then(|value| value.parse().ok()),
             rustc_version: command_output("rustc", &["--version"]),
-            production_lock_sha256: hash_optional_file(
-                &repo_root.join("rust/asr_bridge/Cargo.lock"),
-            ),
+            // The app has no Cargo.lock since its engine is Blood; older results do.
+            production_lock_sha256: None,
             benchmark_lock_sha256: hash_optional_file(&benchmark_root.join("Cargo.lock")),
         }
     }

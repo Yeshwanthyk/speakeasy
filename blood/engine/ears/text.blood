@@ -1,0 +1,331 @@
+//! Tokens to words, and what makes them read well: ends of sentences, capitals, quotes that pair up.
+namespace ears.text
+
+/// The token that says the speaker has finished: not text.
+pub const END: u32 = 12
+
+/// How late the model writes a word after its sound (seconds), as the authors measured it.
+const LAG: f64 = 0.32
+
+/// A word, or a part of one.
+pub struct Word {
+    pub w: str,
+    /// When its first and last tokens were written (seconds), and the last one with a letter or a
+    /// digit: a mark after a word often comes only once the pause is heard.
+    pub t: f64,
+    pub te: f64,
+    pub tw: f64,
+    /// Where each token begins in `w` (bytes), and when it was written.
+    pub ts: Vec<(u64, f64)>,
+    /// No space before it.
+    pub join: bool,
+    /// The language it is in, "" when the model does not say.
+    pub language: str,
+}
+
+fn alpha(c: u32) -> bool { std.text.is_alphabetic(std.text.Char(c)) }
+pub fn alnum(c: u32) -> bool { std.text.is_alphanumeric(std.text.Char(c)) }
+
+/// Any character of `s` that `f` accepts?
+pub fn any(s: str, f: u32 -> bool) -> bool {
+    for c: u32 in s.chars() { if f(c) { return true } }
+    false
+}
+
+/// Is `c` one of the characters of `s`?
+fn among(s: str, c: u32) -> bool { any(s, { x => x == c }) }
+
+/// Words out of pieces: "▁" starts one. `t0`: when frame 0 was (seconds).
+pub fn words(pieces: [str], tokens: [ears.model.Token], t0: f64) -> Vec<Word> { spelled(pieces, tokens, t0, true) }
+
+/// `ends`: token END is a mark, as in TinyASR; elsewhere it is a piece like the others.
+pub fn spelled(pieces: [str], tokens: [ears.model.Token], t0: f64, ends: bool) -> Vec<Word> {
+    let out = Vec.new<Word>()
+    for k in tokens {
+        if ends && k.id == END { continue }
+        let p = if k.id.to_u64() < pieces.len() { pieces[k.id].clone() } else { "" }
+        let t = t0 + k.frame.to_f64() * 0.04
+        let n = out.len()
+        if n > 0 && !p.starts_with("▁") {
+            out[n - 1].ts.push((out[n - 1].w.len(), t))
+            out[n - 1].w.push(p)
+            out[n - 1].te = t
+            if any(p, { c => alnum(c) }) { out[n - 1].tw = t }
+        } else {
+            out.push(Word { w: p.replace("▁", ""), t, te: t, tw: t, ts: [(0u64, t)].to_vec(), join: false, language: "" })
+        }
+    }
+    said(out)
+}
+
+test "END is a mark only where it is one" {
+    let pieces: Vec<str> = []
+    for _ in 0u64..END.to_u64() { pieces.push("") }
+    pieces.push("at")
+    pieces.push("▁form")
+    let heard = [ears.model.Token { id: END + 1, frame: 0, logp: 0.0 }, ears.model.Token { id: END, frame: 1, logp: 0.0 }]
+    assert spelled(pieces, heard, 0.0, false)[0].w == "format"
+    assert spelled(pieces, heard, 0.0, true)[0].w == "form"
+}
+
+/// Those with something in them.
+fn said(ws: [Word]) -> Vec<Word> {
+    let out = Vec.new<Word>()
+    for w in ws { if w.w.len() > 0 { out.push(w.clone()) } }
+    out
+}
+
+/// The words cut into what the language counts: whole words, Chinese characters or Khmer syllables.
+pub fn units(ws: [Word], how: ears.langs.Units) -> Vec<Word> {
+    let out = Vec.new<Word>()
+    for w in ws {
+        match how {
+            .Word => out.push(w.clone()),
+            .Char => if any(w.w, { c => wide(c) }) { characters(w, mut out) } else { out.push(w.clone()) },
+            .Khmer => if any(w.w, { c => khmer(c) }) { syllables(w, mut out) } else { out.push(w.clone()) },
+        }
+    }
+    out
+}
+
+pub fn scalars(s: str) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+/// When byte `b` of the word was written.
+fn Word.when(w: Word, b: u64) -> f64 {
+    let t = w.t
+    for (o, x) in w.ts { if o <= b { t = x } }
+    t
+}
+
+/// The parts of `w` between the characters `cuts` (from, to), each timed by the tokens it falls in.
+fn parts(w: Word, ch: [u32], cuts: [(u64, u64)], mut out: Vec<Word>) {
+    let at = Vec.new<u64>()
+    let n: u64 = 0
+    for c in ch {
+        at.push(n)
+        n += std.text.from_scalar(c).len()
+    }
+    for k in 0..cuts.len() {
+        let (x, y) = cuts[k]
+        let s = ""
+        for i in x..y { s.push(std.text.from_scalar(ch[i])) }
+        let t = w.when(at[x])
+        let te = w.when(at[y - 1])
+        out.push(Word { w: s, t, te, tw: te, ts: [(0u64, t)].to_vec(), join: k > 0 || w.join, language: "" })
+    }
+}
+
+/// A letter of a script without spaces, one unit each (Chinese characters, kana and later blocks).
+fn wide(c: u32) -> bool { c >= 0x2E80 && alpha(c) }
+
+fn run(c: u32) -> bool { alnum(c) && !wide(c) }
+
+/// Each character alone; other letters and digits by runs; marks stay with what is before them,
+/// opening ones go with what follows.
+fn characters(w: Word, mut out: Vec<Word>) {
+    let ch = scalars(w.w)
+    let cuts = Vec.new<(u64, u64)>()
+    let a: u64 = 0
+    for i in 1..ch.len() {
+        let c = ch[i]
+        let p = ch[i - 1]
+        if !among("«“「『《(（\"", p) && (wide(c) || among("«“「『《(（\"", c) || (run(c) && !(run(p) || among(".,:'-%", p)))) {
+            cuts.push((a, i))
+            a = i
+        }
+    }
+    cuts.push((a, ch.len()))
+    parts(w, ch, cuts, mut out)
+}
+
+fn khmer(c: u32) -> bool { c >= 0x1780 && c <= 0x17FF }
+
+fn latin(c: u32) -> bool { alnum(c) && !khmer(c) && (c < 128 || alpha(c)) }
+
+/// One consonant, and only signs that are not vowels.
+fn bare(s: [u32]) -> bool {
+    if s[0] < 0x1780 || s[0] > 0x17A2 { return false }
+    for c in s[1..] { if !((c >= 0x17C9 && c <= 0x17D1) || c == 0x17D3 || c == 0x17DD) { return false } }
+    true
+}
+
+fn has(s: [u32], c: u32) -> bool {
+    for d in s { if d == c { return true } }
+    false
+}
+
+/// Khmer syllables: first clusters (a consonant or an independent vowel, with its signs and what is
+/// written under it), then, from the right, a bare consonant closes the syllable before it.
+fn syllables(w: Word, mut out: Vec<Word>) {
+    let ch = scalars(w.w)
+    let cl = Vec.new<(u64, u64)>()
+    let a: u64 = 0
+    for i in 1..ch.len() {
+        let c = ch[i]
+        let p = ch[i - 1]
+        if p == 0x17D2 { continue }
+        let new = if c >= 0x1780 && c <= 0x17B3 { true } else if latin(c) { !(latin(p) || among(".,:'-", p)) } else { among("«(\"“", c) }
+        if new {
+            cl.push((a, i))
+            a = i
+        }
+    }
+    cl.push((a, ch.len()))
+    let closed = Vec.new<bool>()
+    let keep = Vec.new<bool>()
+    for (x, y) in cl {
+        closed.push(has(ch[x..y], 0x17CB))
+        keep.push(true)
+    }
+    for k in 1..cl.len() {
+        let i = cl.len() - k
+        let (x, y) = cl[i]
+        let (px, py) = cl[i - 1]
+        // before something written under, between two consonants without a vowel, it starts its own
+        let under = false
+        if i + 1 < cl.len() {
+            let (nx, ny) = cl[i + 1]
+            under = keep[i + 1] && has(ch[nx..ny], 0x17D2)
+        }
+        let own = under && bare(ch[px..py]) && !has(ch[x..y], 0x17CB)
+        let l = ch[py - 1]
+        if bare(ch[x..y]) && !own && !closed[i - 1] && khmer(l) && !(l >= 0x17D4 && l <= 0x17DC) {
+            cl[i - 1] = (px, y)
+            closed[i - 1] = true
+            keep[i] = false
+        }
+    }
+    let cuts = Vec.new<(u64, u64)>()
+    for i in 0..cl.len() { if keep[i] { cuts.push(cl[i]) } }
+    parts(w, ch, cuts, mut out)
+}
+
+/// When each word is said (seconds): from where the one before ended to its own end, moved back by
+/// the model's delay, without the silence at both ends. `voiced`: is there speech on a 40 ms frame?
+/// None when nobody knows.
+pub fn spans(ws: [Word], start: f64, voiced: i64 -> Option<bool>) -> Vec<(f64, f64)> {
+    let from = start
+    let out = Vec.new<(i64, i64)>()
+    for w in ws {
+        let a = std.f64.round((w.t - LAG) / 0.04).to_i64()
+        let before = std.f64.round(from / 0.04).to_i64()
+        if before > a { a = before }
+        let b = std.f64.round((std.f64.max(w.tw, w.t) + 0.04 - LAG) / 0.04).to_i64()
+        if b < a + 1 { b = a + 1 }
+        while b - a > 1 && (voiced(a) ?? true) == false { a += 1 }
+        while b - a > 1 && (voiced(b - 1) ?? true) == false { b -= 1 }
+        out.push((a, b))
+        from = b.to_f64() * 0.04
+    }
+    // a short gap between two words is closed
+    for i in 1..out.len() {
+        let (a, b) = out[i - 1]
+        let (c, _) = out[i]
+        if c - b <= 3 { out[i - 1] = (a, c) }
+    }
+    let secs = Vec.new<(f64, f64)>()
+    for (a, b) in out { secs.push((a.to_f64() * 0.04, b.to_f64() * 0.04)) }
+    secs
+}
+
+/// `s` without its last characters that `f` accepts.
+fn without_last(s: str, f: u32 -> bool) -> str {
+    let end: u64 = 0
+    let at: u64 = 0
+    for c: u32 in s.chars() {
+        at += std.text.from_scalar(c).len()
+        if !f(c) { end = at }
+    }
+    s[..end]
+}
+
+/// Does this word end a sentence? . ? ! … or a mark of the language, and maybe a quote after it.
+pub fn is_end(w: str, l: ears.langs.Lang) -> bool {
+    let s = scalars(w)
+    let n = s.len()
+    if n > 0 && among("\"»", s[n - 1]) { n -= 1 }
+    n > 0 && (among(".?!…។؟", s[n - 1]) || among(l.ends, s[n - 1]))
+}
+
+/// The quotes as the language writes them: the model only knows « and ».
+pub fn show_quotes(w: str, l: ears.langs.Lang) -> str {
+    if l.open_quote == "" { return w.clone() }
+    w.replace("«", l.open_quote).replace("»", l.close_quote)
+}
+
+/// Without the commas and dashes at its end.
+pub fn trim_trail(w: str, l: ears.langs.Lang) -> str { without_last(w, { c => among(",;:—–-،؛", c) || among(l.trim, c) }) }
+
+/// Its first letter in upper case (not after a digit: "20th").
+pub fn cap(w: str) -> str {
+    let at: u64 = 0
+    for c: u32 in w.chars() {
+        let s = std.text.from_scalar(c)
+        if alnum(c) {
+            if !alpha(c) { return w.clone() }
+            return "${w[..at]}${std.text.upper(s)}${w[at + s.len()..]}"
+        }
+        at += s.len()
+    }
+    w.clone()
+}
+
+/// Lower case, letters and digits only: to compare words.
+pub fn norm(w: str) -> str {
+    let out = ""
+    for c: u32 in std.text.lower(w).chars() { if alnum(c) { out.push(std.text.from_scalar(c)) } }
+    out
+}
+
+/// Can what the end-of-turn head says still close this last word? With no mark, or a plain full
+/// stop. Not in Khmer, where a message ends without a mark.
+pub fn open_end(w: str, l: ears.langs.Lang) -> bool {
+    l.code != "km" && (!is_end(w, l) || (w.ends_with(l.full_stop) && !w.ends_with("...")))
+}
+
+/// The last word closed: a full stop if the speaker had finished, "..." if not.
+pub fn close(w: str, finished: bool, l: ears.langs.Lang) -> str {
+    let base = trim_trail(without_last(w, { c => among(l.full_stop, c) }), l)
+    if finished { "$base${l.full_stop}" } else { "$base..." }
+}
+
+/// Only quotes that pair up. The model puts them in the right places but often in the wrong
+/// direction: one before a word opens, one after it closes; then those left alone go.
+pub fn balance_quotes(ws: [Word]) -> Vec<Word> {
+    let all = Vec.new<Vec<u32>>()
+    for w in ws {
+        let s = scalars(w.w)
+        let a: u64 = 0
+        while a < s.len() && !alnum(s[a]) { a += 1 }
+        for i in 0..a { if s[i] == 0xBB { s[i] = 0xAB } }
+        let b = s.len()
+        while b > 0 && !alnum(s[b - 1]) { b -= 1 }
+        for i in b..s.len() { if s[i] == 0xAB { s[i] = 0xBB } }
+        all.push(s)
+    }
+    // quotes still open: which word; closing ones with nothing to close become 0, and go
+    let open = Vec.new<u64>()
+    for i in 0..all.len() {
+        for j in 0..all[i].len() {
+            if all[i][j] == 0xAB { open.push(i) }
+            if all[i][j] == 0xBB { if open.len() > 0 { open.truncate(open.len() - 1) } else { all[i][j] = 0 } }
+        }
+    }
+    for i in open {
+        let last: Option<u64> = .None
+        for j in 0..all[i].len() { if all[i][j] == 0xAB { last = .Some(j) } }
+        if last is .Some(j) { all[i][j] = 0 }
+    }
+    let out = Vec.new<Word>()
+    for i in 0..ws.len() {
+        let w = ws[i].clone()
+        w.w = ""
+        for c in all[i] { if c != 0 { w.w.push(std.text.from_scalar(c)) } }
+        out.push(w)
+    }
+    said(out)
+}

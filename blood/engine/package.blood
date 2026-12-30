@@ -1,0 +1,7 @@
+Package {
+    name: "speakeasy-engine"
+    version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["speakeasy_open", "speakeasy_warm", "speakeasy_hear", "speakeasy_text", "speakeasy_close", "MTLCreateSystemDefaultDevice", "objc_getClass", "sel_registerName", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_msgSend", "memcpy", "open", "close", "mmap", "munmap"]
+    }
+}

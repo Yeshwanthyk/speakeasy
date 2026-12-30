@@ -62,6 +62,34 @@ final class AudioCaptureTests: XCTestCase {
         XCTAssertEqual(engine.input.removeTapCount, 1)
     }
 
+    /// A steadily rising signal must stay rising: the sample-rate converter
+    /// once received blocks twice, which repeated short stretches of audio.
+    func testResamplingNeverRepeatsAudio() throws {
+        let engine = try makeEngine(sampleRate: 48_000)
+        let capture = try AudioCapture(engine: engine)
+        try capture.prepare()
+        let format = try makeFormat(sampleRate: 48_000)
+        let block = 512
+        let blocks = 400
+        var received: [Float] = []
+        capture.setSampleObserver { received.append(contentsOf: $0) }
+
+        for index in 0..<blocks {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(block)))
+            buffer.frameLength = AVAudioFrameCount(block)
+            let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+            for frame in 0..<block {
+                channel[frame] = Float(index * block + frame) / Float(blocks * block)
+            }
+            engine.input.emit(buffer)
+        }
+
+        XCTAssertEqual(received.count, blocks * block / 3, accuracy: 32)
+        // Skip the converter's ripple at the very start.
+        let steady = received.dropFirst(200)
+        XCTAssertTrue(zip(steady, steady.dropFirst()).allSatisfy { $0 <= $1 + 0.000_01 })
+    }
+
     func testLimitReachedDuringGraceSignalsStopWait() throws {
         let engine = try makeEngine()
         let awaitingGrace = expectation(description: "awaiting grace")
@@ -98,12 +126,11 @@ final class AudioCaptureTests: XCTestCase {
         for _ in 0..<421 {
             try engine.input.emit(frameLength: 16_000)
         }
-        XCTAssertEqual(capture.livePreviewSamples().count, 240_000)
         let result = capture.endRecording()
         XCTAssertGreaterThan(result.samples.count, 16_000 * 60 * 6)
     }
 
-    func testPreviewIncludesPendingBackBufferAndOnlyLastFifteenSeconds() throws {
+    func testRecordingSamplesIncludeLatestCallbackAndLastFifteenSeconds() throws {
         let engine = try makeEngine()
         let capture = try AudioCapture(engine: engine)
         try capture.prepare()
@@ -114,7 +141,8 @@ final class AudioCaptureTests: XCTestCase {
         }
         try engine.input.emit(frameLength: 16_000, value: 0.2)
         try engine.input.emit(frameLength: 1_024, value: 0.3)
-        let preview = capture.livePreviewSamples()
+        let count = capture.recordingSampleCount()
+        let preview = capture.recordingSamples(in: (count - 240_000)..<count)
         XCTAssertEqual(preview.count, 240_000)
         XCTAssertEqual(preview.first, 0.1)
         XCTAssertTrue(preview.contains(0.2))
@@ -557,6 +585,29 @@ final class AudioCaptureTests: XCTestCase {
         XCTAssertEqual(provider.setUIDs, ["usb", "built-in", "usb"])
     }
 
+    /// Selecting the saved device fires a configuration change before its
+    /// first callback; recovery must rebuild on that device, not the default.
+    func testRecoveryBeforeFirstCallbackKeepsSavedMicrophone() throws {
+        let engine = try makeEngine()
+        let provider = FakeInputDeviceProvider(devices: [
+            MicrophoneDevice(uid: "usb", name: "USB"),
+            MicrophoneDevice(uid: "built-in", name: "Built-in")
+        ], defaultUID: "built-in")
+        let notificationCenter = NotificationCenter()
+        let recovered = expectation(description: "recovered")
+        let capture = try AudioCapture(engine: engine, notificationCenter: notificationCenter,
+            inputDeviceProvider: provider, initialInputDeviceUID: "usb")
+        capture.setEventHandler { event in
+            if event == .recoverySucceeded { recovered.fulfill() }
+        }
+        try capture.prepare()
+        engine.onStart = { try? engine.input.emit(frameLength: 1_024) }
+        notificationCenter.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        wait(for: [recovered], timeout: 1)
+        XCTAssertEqual(provider.setUIDs, ["usb", "usb"])
+        XCTAssertEqual(capture.selectedInputDeviceUID(), "usb")
+    }
+
     func testUnavailableSavedMicrophoneCanSelectSystemDefault() throws {
         let engine = try makeEngine()
         let provider = FakeInputDeviceProvider(devices: [MicrophoneDevice(uid: "built-in", name: "Built-in")],
@@ -878,6 +929,10 @@ private final class FakeAudioInputNode: AudioInputNodeProtocol {
 
         let time = AVAudioTime(sampleTime: 0, atRate: format.sampleRate)
         tapBlock?(buffer, time)
+    }
+
+    func emit(_ buffer: AVAudioPCMBuffer) {
+        tapBlock?(buffer, AVAudioTime(sampleTime: 0, atRate: format.sampleRate))
     }
 }
 

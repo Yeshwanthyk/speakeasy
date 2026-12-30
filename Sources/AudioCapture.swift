@@ -48,10 +48,53 @@ protocol AudioEngineProtocol: AnyObject {
     func stop()
 }
 
-extension AVAudioInputNode: AudioInputNodeProtocol {}
-
 extension AVAudioEngine: AudioEngineProtocol {
-    var captureInputNode: AudioInputNodeProtocol { inputNode }
+    var captureInputNode: AudioInputNodeProtocol { SinkInputNode(engine: self) }
+}
+
+/// Reads the microphone through an `AVAudioSinkNode`. An input-node tap only
+/// delivers 100 ms blocks on macOS, whatever size it asks for; the sink gets
+/// each hardware block (about 10 ms), so stopping waits far less.
+private struct SinkInputNode: AudioInputNodeProtocol {
+    let engine: AVAudioEngine
+
+    var audioUnit: AudioUnit? { engine.inputNode.audioUnit }
+
+    func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat {
+        engine.inputNode.inputFormat(forBus: bus)
+    }
+
+    func installTap(
+        onBus bus: AVAudioNodeBus,
+        bufferSize: AVAudioFrameCount,
+        format: AVAudioFormat?,
+        block tapBlock: @escaping AVAudioNodeTapBlock
+    ) {
+        let format = format ?? inputFormat(forBus: bus)
+        let queue = DispatchQueue(label: "com.speakeasy.app.audio-samples", qos: .userInteractive)
+        let sink = AVAudioSinkNode { timestamp, frameCount, audioBufferList in
+            // Core Audio reuses its memory after this returns, and its thread
+            // must not wait: copy the block and convert it on our own queue.
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return noErr }
+            buffer.frameLength = frameCount
+            let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferList))
+            for (from, to) in zip(source, UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)) {
+                guard let fromData = from.mData, let toData = to.mData else { continue }
+                memcpy(toData, fromData, Int(min(from.mDataByteSize, to.mDataByteSize)))
+            }
+            let time = AVAudioTime(audioTimeStamp: timestamp, sampleRate: format.sampleRate)
+            queue.async { tapBlock(buffer, time) }
+            return noErr
+        }
+        engine.attach(sink)
+        engine.connect(engine.inputNode, to: sink, fromBus: bus, toBus: 0, format: format)
+    }
+
+    func removeTap(onBus bus: AVAudioNodeBus) {
+        for node in engine.attachedNodes where node is AVAudioSinkNode {
+            engine.detach(node)
+        }
+    }
 }
 
 struct AudioCaptureResult {
@@ -76,7 +119,6 @@ struct AudioCaptureResult {
 final class AudioCapture: @unchecked Sendable {
     private final class ConversionContext {
         let generation: Int
-        let inputFormat: AVAudioFormat
         let targetFormat: AVAudioFormat
         let converter: AVAudioConverter
         let sampleRateRatio: Double
@@ -97,7 +139,6 @@ final class AudioCapture: @unchecked Sendable {
             inputDeviceUID: String?
         ) {
             self.generation = generation
-            self.inputFormat = inputFormat
             self.targetFormat = targetFormat
             self.converter = converter
             self.sampleRateRatio = targetFormat.sampleRate / inputFormat.sampleRate
@@ -126,7 +167,15 @@ final class AudioCapture: @unchecked Sendable {
                 outputBuffer.frameLength = 0
 
                 var error: NSError?
+                // The converter may ask again to fill the spare output frame.
+                // Handing it the same block twice would repeat audio.
+                var delivered = false
                 let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+                    guard !delivered else {
+                        outStatus.pointee = .noDataNow
+                        return nil
+                    }
+                    delivered = true
                     outStatus.pointee = .haveData
                     return pcmBuffer
                 }
@@ -182,7 +231,6 @@ final class AudioCapture: @unchecked Sendable {
     private static let defaultFirstCallbackTimeout: TimeInterval = 2
     private static let maxAutomaticRecoveryAttempts = 3
     private static let recoveryRetryDelay: TimeInterval = 0.1
-    private static let flushThreshold = 8_000
     private static let ringBufferCapacity = 16_000
     private static let preRollSampleCount = 6_400
     private static let graceTimeoutPadding: TimeInterval = 0.020
@@ -205,8 +253,7 @@ final class AudioCapture: @unchecked Sendable {
     /// Present only when launched with `SPEAKEASY_E2E_AUDIO`; inert otherwise.
     private let e2eAudio: E2EAudioFixtureSource?
 
-    private let frontLock = UnfairLock()
-    private let backLock = UnfairLock()
+    private let recordingLock = UnfairLock()
     private let stateLock = UnfairLock()
     private let stopTimingLock = UnfairLock()
 
@@ -214,8 +261,7 @@ final class AudioCapture: @unchecked Sendable {
     private let sampleObserverLock = UnfairLock()
     private var sampleObserver: ((UnsafeBufferPointer<Float>) -> Void)?
 
-    private var frontBuffer = ContiguousArray<Float>()
-    private var backBuffer = ContiguousArray<Float>()
+    private var recordingBuffer = ContiguousArray<Float>()
     private var isRecording = false
     private var recordingWasInterrupted = false
     private var lifecycleState: LifecycleState = .stopped
@@ -233,6 +279,10 @@ final class AudioCapture: @unchecked Sendable {
     private var awaitingGraceSignal = false
     private var prependedSampleCount = 0
     private var activeInputDeviceUID: String?
+    /// The device the current graph was routed to. It only becomes active
+    /// after a callback, but a recovery before then must reuse it: routing the
+    /// device itself posts a configuration change.
+    private var configuredInputDeviceUID: String?
     private let initialInputDeviceUID: String?
     private var inputDeviceSwitchGeneration: Int?
     private var inputDeviceSwitchCandidateUID: String?
@@ -338,42 +388,16 @@ final class AudioCapture: @unchecked Sendable {
         stateLock.withLock { activeInputDeviceUID }
     }
 
-    /// Most recent converted audio, capped for live-preview re-transcription.
-    func livePreviewSamples() -> ContiguousArray<Float> {
-        backLock.withLock {
-            frontLock.withLock {
-                let count = min(240_000, frontBuffer.count + backBuffer.count)
-                let backCount = min(count, backBuffer.count)
-                var result = ContiguousArray<Float>()
-                result.reserveCapacity(count)
-                result.append(contentsOf: frontBuffer.suffix(count - backCount))
-                result.append(contentsOf: backBuffer.suffix(backCount))
-                return result
-            }
-        }
-    }
-
-    /// Range reads lock both capture buffers; only the requested slice is copied.
+    /// Copies only the requested slice of the recording.
     func recordingSamples(in range: Range<Int>) -> ContiguousArray<Float> {
-        backLock.withLock {
-            frontLock.withLock {
-                let count = frontBuffer.count + backBuffer.count
-                guard range.lowerBound >= 0, range.upperBound <= count else { return [] }
-                var result = ContiguousArray<Float>()
-                result.reserveCapacity(range.count)
-                if range.lowerBound < frontBuffer.count {
-                    result.append(contentsOf: frontBuffer[range.lowerBound..<min(range.upperBound, frontBuffer.count)])
-                }
-                if range.upperBound > frontBuffer.count {
-                    result.append(contentsOf: backBuffer[max(0, range.lowerBound - frontBuffer.count)..<(range.upperBound - frontBuffer.count)])
-                }
-                return result
-            }
+        recordingLock.withLock {
+            guard range.lowerBound >= 0, range.upperBound <= recordingBuffer.count else { return [] }
+            return ContiguousArray(recordingBuffer[range])
         }
     }
 
     func recordingSampleCount() -> Int {
-        backLock.withLock { frontLock.withLock { frontBuffer.count + backBuffer.count } }
+        recordingLock.withLock { recordingBuffer.count }
     }
 
     func microphoneLevelSnapshot() -> MicrophoneLevelSnapshot {
@@ -419,7 +443,7 @@ final class AudioCapture: @unchecked Sendable {
                 return
             }
 
-            let generation = nextLifecycleGeneration(recovering: false)
+            let generation = nextLifecycleGeneration()
             do {
                 try configureAndStartGraph(
                     generation: generation,
@@ -459,17 +483,10 @@ final class AudioCapture: @unchecked Sendable {
 
         let preRoll = ringBuffer.readLast(min(Self.preRollSampleCount, max(0, maxRecordingSamples)))
 
-        frontLock.withLock {
-            frontBuffer.removeAll(keepingCapacity: true)
-            frontBuffer.reserveCapacity(min(Self.initialRecordingCapacity, maxRecordingSamples))
-            if !preRoll.isEmpty {
-                frontBuffer.append(contentsOf: preRoll)
-            }
-        }
-
-        backLock.withLock {
-            backBuffer.removeAll(keepingCapacity: true)
-            backBuffer.reserveCapacity(Self.flushThreshold * 2)
+        recordingLock.withLock {
+            recordingBuffer.removeAll(keepingCapacity: true)
+            recordingBuffer.reserveCapacity(min(Self.initialRecordingCapacity, maxRecordingSamples))
+            recordingBuffer.append(contentsOf: preRoll)
         }
 
         let now = clock()
@@ -531,15 +548,13 @@ final class AudioCapture: @unchecked Sendable {
             awaitingGraceSignal = false
         }
 
-        flushBackBuffer()
-
-        let samples = frontLock.withLock { () -> ContiguousArray<Float> in
+        let samples = recordingLock.withLock { () -> ContiguousArray<Float> in
             var result = ContiguousArray<Float>()
-            swap(&result, &frontBuffer)
+            swap(&result, &recordingBuffer)
             return result
         }
         // Snapshot taken: fixture playback ends here. A callback already in
-        // flight can only reach the back buffer, which the next begin clears.
+        // flight can only reach the emptied buffer, which the next begin clears.
         e2eAudio?.disarm()
 
         let recordingMetadata = stateLock.withLock { () -> (prependedCount: Int, wasInterrupted: Bool) in
@@ -577,8 +592,7 @@ final class AudioCapture: @unchecked Sendable {
             graceSemaphore.signal()
         }
 
-        frontLock.withLock { frontBuffer.removeAll(keepingCapacity: true) }
-        backLock.withLock { backBuffer.removeAll(keepingCapacity: true) }
+        recordingLock.withLock { recordingBuffer.removeAll(keepingCapacity: true) }
         ringBuffer.clear()
         logger.debug("Recording cancelled and audio discarded")
     }
@@ -617,23 +631,6 @@ final class AudioCapture: @unchecked Sendable {
         }
         ringBuffer.clear()
         logger.info("AudioCapture engine shut down")
-    }
-
-    private func flushBackBuffer() {
-        backLock.withLock {
-            guard !backBuffer.isEmpty else {
-                return
-            }
-
-            frontLock.withLock {
-                let required = frontBuffer.count + backBuffer.count
-                if required > frontBuffer.capacity {
-                    frontBuffer.reserveCapacity(min(maxRecordingSamples, max(required, frontBuffer.capacity * 2)))
-                }
-                frontBuffer.append(contentsOf: backBuffer)
-            }
-            backBuffer.removeAll(keepingCapacity: true)
-        }
     }
 
     private func handle(buffer pcmBuffer: AVAudioPCMBuffer, context: ConversionContext) {
@@ -688,21 +685,12 @@ final class AudioCapture: @unchecked Sendable {
             case .recovering:
                 if let pendingRecoveryTrigger,
                    context.configuredRecoveryRevision < recoveryRequestRevision {
-                    let attempt = context.recoveryAttempt ?? 1
-                    if attempt < Self.maxAutomaticRecoveryAttempts {
-                        nextGeneration += 1
-                        let followUpGeneration = nextGeneration
-                        lifecycleState = .recovering(followUpGeneration)
-                        lastSuccessfulCallbackNs = nil
-                        self.pendingRecoveryTrigger = nil
-                        followUpRecovery = (
-                            generation: followUpGeneration,
-                            trigger: pendingRecoveryTrigger,
-                            attempt: attempt + 1
-                        )
-                    } else {
-                        lifecycleState = .failed(context.generation)
-                        lastSuccessfulCallbackNs = nil
+                    followUpRecovery = advanceRecoveryLocked(
+                        from: context.generation,
+                        trigger: pendingRecoveryTrigger,
+                        attempt: context.recoveryAttempt ?? 1
+                    )
+                    if followUpRecovery == nil {
                         exhaustedRecoveryTrigger = pendingRecoveryTrigger
                     }
                     return false
@@ -836,19 +824,18 @@ final class AudioCapture: @unchecked Sendable {
             return
         }
 
-        var shouldFlush = false
-        var reachedLimit = false
-        backLock.withLock {
-            frontLock.withLock {
-                let remaining = max(0, maxRecordingSamples - frontBuffer.count - backBuffer.count)
-                backBuffer.append(contentsOf: samples.prefix(remaining))
-                reachedLimit = samples.count >= remaining
+        let reachedLimit = recordingLock.withLock { () -> Bool in
+            let remaining = max(0, maxRecordingSamples - recordingBuffer.count)
+            let accepted = min(samples.count, remaining)
+            let required = recordingBuffer.count + accepted
+            if required > recordingBuffer.capacity {
+                // Grow by doubling but never past the safety ceiling.
+                recordingBuffer.reserveCapacity(
+                    min(maxRecordingSamples, max(required, recordingBuffer.capacity * 2))
+                )
             }
-            shouldFlush = backBuffer.count >= Self.flushThreshold
-        }
-
-        if shouldFlush || reachedLimit {
-            flushBackBuffer()
+            recordingBuffer.append(contentsOf: samples.prefix(accepted))
+            return samples.count >= remaining
         }
 
         if reachedLimit {
@@ -894,23 +881,18 @@ final class AudioCapture: @unchecked Sendable {
                 && configuredRecoveryRevision < recoveryRequestRevision
 
             if wasInvalidated || !engineStillRunning {
-                if attempt < Self.maxAutomaticRecoveryAttempts {
-                    nextGeneration += 1
-                    let retryGeneration = nextGeneration
-                    let retryTrigger = newerTrigger ?? .staleCapture
-                    lifecycleState = .recovering(retryGeneration)
-                    lastSuccessfulCallbackNs = nil
-                    pendingRecoveryTrigger = nil
+                if let next = advanceRecoveryLocked(
+                    from: generation,
+                    trigger: newerTrigger ?? .staleCapture,
+                    attempt: attempt
+                ) {
                     retry = (
-                        generation: retryGeneration,
-                        trigger: retryTrigger,
-                        attempt: attempt + 1,
+                        generation: next.generation,
+                        trigger: next.trigger,
+                        attempt: next.attempt,
                         delay: wasInvalidated ? 0 : Self.recoveryRetryDelay * Double(attempt)
                     )
                 } else {
-                    lifecycleState = .failed(generation)
-                    lastSuccessfulCallbackNs = nil
-                    pendingRecoveryTrigger = nil
                     recoveryWorkerScheduled = false
                     shouldEmitFailure = true
                 }
@@ -1057,7 +1039,7 @@ final class AudioCapture: @unchecked Sendable {
                 generation: initialGeneration,
                 recoveryTrigger: trigger,
                 recoveryAttempt: attempt,
-                inputDeviceUID: stateLock.withLock { activeInputDeviceUID }
+                inputDeviceUID: stateLock.withLock { activeInputDeviceUID ?? configuredInputDeviceUID }
             )
         } catch {
             logger.error("Audio capture recovery attempt failed: \(String(describing: error), privacy: .public)")
@@ -1085,22 +1067,12 @@ final class AudioCapture: @unchecked Sendable {
                 return
             }
 
-            if attempt < Self.maxAutomaticRecoveryAttempts {
-                nextGeneration += 1
-                let retryGeneration = nextGeneration
-                let nextTrigger = pendingRecoveryTrigger ?? trigger
-                lifecycleState = .recovering(retryGeneration)
-                lastSuccessfulCallbackNs = nil
-                pendingRecoveryTrigger = nil
-                retry = (
-                    generation: retryGeneration,
-                    trigger: nextTrigger,
-                    attempt: attempt + 1
-                )
-            } else {
-                lifecycleState = .failed(generation)
-                lastSuccessfulCallbackNs = nil
-                pendingRecoveryTrigger = nil
+            retry = advanceRecoveryLocked(
+                from: generation,
+                trigger: pendingRecoveryTrigger ?? trigger,
+                attempt: attempt
+            )
+            if retry == nil {
                 recoveryWorkerScheduled = false
                 shouldEmitFailure = true
             }
@@ -1124,11 +1096,30 @@ final class AudioCapture: @unchecked Sendable {
         }
     }
 
-    private func nextLifecycleGeneration(recovering: Bool) -> Int {
+    /// The single retry-or-fail decision for automatic recovery. Caller holds
+    /// `stateLock`. Returns the next attempt, or nil after marking `generation`
+    /// failed once `maxAutomaticRecoveryAttempts` is spent.
+    private func advanceRecoveryLocked(
+        from generation: Int,
+        trigger: RecoveryTrigger,
+        attempt: Int
+    ) -> (generation: Int, trigger: RecoveryTrigger, attempt: Int)? {
+        lastSuccessfulCallbackNs = nil
+        pendingRecoveryTrigger = nil
+        guard attempt < Self.maxAutomaticRecoveryAttempts else {
+            lifecycleState = .failed(generation)
+            return nil
+        }
+        nextGeneration += 1
+        lifecycleState = .recovering(nextGeneration)
+        return (generation: nextGeneration, trigger: trigger, attempt: attempt + 1)
+    }
+
+    private func nextLifecycleGeneration() -> Int {
         stateLock.withLock {
             nextGeneration += 1
             let generation = nextGeneration
-            lifecycleState = recovering ? .recovering(generation) : .starting(generation)
+            lifecycleState = .starting(generation)
             lastSuccessfulCallbackNs = nil
             return generation
         }
@@ -1165,6 +1156,9 @@ final class AudioCapture: @unchecked Sendable {
         } catch {
             markStartFailed(generation: generation)
             throw error
+        }
+        stateLock.withLock {
+            if lifecycleState.generation == generation { configuredInputDeviceUID = inputDeviceUID }
         }
 
         // The selected device owns the input format. Read it only after applying
@@ -1303,11 +1297,8 @@ final class AudioCapture: @unchecked Sendable {
 
     private func clearCaptureBuffersForRecovery() {
         ringBuffer.clear()
-        frontLock.withLock {
-            frontBuffer.removeAll(keepingCapacity: true)
-        }
-        backLock.withLock {
-            backBuffer.removeAll(keepingCapacity: true)
+        recordingLock.withLock {
+            recordingBuffer.removeAll(keepingCapacity: true)
         }
         stateLock.withLock {
             prependedSampleCount = 0

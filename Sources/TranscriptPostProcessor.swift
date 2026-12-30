@@ -37,11 +37,20 @@ struct ProcessedTranscript: Equatable, Sendable {
     let rawText: String
     let finalText: String
     let stageChanges: [StageChange]
+    /// IDs of the user's exact corrections that rewrote this transcript, one
+    /// entry per replacement.
+    let firedCorrectionIDs: [UUID]
 
-    init(rawText: String, finalText: String, stageChanges: [StageChange] = []) {
+    init(
+        rawText: String,
+        finalText: String,
+        stageChanges: [StageChange] = [],
+        firedCorrectionIDs: [UUID] = []
+    ) {
         self.rawText = rawText
         self.finalText = finalText
         self.stageChanges = stageChanges
+        self.firedCorrectionIDs = firedCorrectionIDs
     }
 }
 
@@ -121,7 +130,8 @@ struct TranscriptPostProcessor: Sendable {
                     tokens: tokens.map(\.normalized),
                     replacement: correction.written,
                     style: nil,
-                    order: index
+                    order: index,
+                    correctionID: correction.id
                 )
             )
         }
@@ -151,12 +161,17 @@ struct TranscriptPostProcessor: Sendable {
         // terms become canonical words before command and exact matching.
         let phoneticText = phoneticCorrector?.correct(rawText) ?? rawText
         let commandText = rewriteCommands(in: phoneticText)
-        let finalText = correctionMatcher.rewrite(in: commandText)
+        let (finalText, fired) = correctionMatcher.rewrite(in: commandText)
         var changes: [StageChange] = []
         if phoneticText != rawText { changes.append(StageChange(stage: "phonetic", count: 1)) }
         if commandText != phoneticText { changes.append(StageChange(stage: "commands", count: 1)) }
         if finalText != commandText { changes.append(StageChange(stage: "exactCorrections", count: 1)) }
-        return ProcessedTranscript(rawText: rawText, finalText: finalText, stageChanges: changes)
+        return ProcessedTranscript(
+            rawText: rawText,
+            finalText: finalText,
+            stageChanges: changes,
+            firedCorrectionIDs: fired
+        )
     }
 
     private func rewriteCommands(in text: String) -> String {
@@ -174,7 +189,12 @@ struct TranscriptPostProcessor: Sendable {
                     output += value
                 }
             case .command(let rule):
-                switch rule.style ?? .punctuation {
+                guard let style = rule.style else {
+                    output += rule.replacement
+                    trimLeadingWhitespace = false
+                    continue
+                }
+                switch style {
                 case .lineBreak:
                     Self.removeTrailingWhitespace(from: &output)
                     output += rule.replacement
@@ -325,6 +345,8 @@ struct TranscriptPostProcessor: Sendable {
         let replacement: String
         let style: CommandStyle?
         let order: Int
+        /// Set for user corrections; nil for built-in commands.
+        var correctionID: UUID?
     }
 
     private enum Piece {
@@ -349,15 +371,21 @@ struct TranscriptPostProcessor: Sendable {
             self.rulesByFirstToken = indexed
         }
 
-        func rewrite(in text: String) -> String {
-            guard !rulesByFirstToken.isEmpty else { return text }
-            return rewritePieces(in: text).reduce(into: "") { output, piece in
-                if case .text(let value) = piece {
+        /// Rewritten text plus the correction IDs that fired, in order.
+        func rewrite(in text: String) -> (text: String, fired: [UUID]) {
+            guard !rulesByFirstToken.isEmpty else { return (text, []) }
+            var output = ""
+            var fired: [UUID] = []
+            for piece in rewritePieces(in: text) {
+                switch piece {
+                case .text(let value):
                     output += value
-                } else if case .command(let rule) = piece {
+                case .command(let rule):
                     output += rule.replacement
+                    if let id = rule.correctionID { fired.append(id) }
                 }
             }
+            return (output, fired)
         }
 
         func rewritePieces(in text: String) -> [Piece] {
@@ -379,11 +407,7 @@ struct TranscriptPostProcessor: Sendable {
                 if cursor < match.range.lowerBound {
                     pieces.append(.text(String(text[cursor..<match.range.lowerBound])))
                 }
-                if match.rule.style == nil {
-                    pieces.append(.text(match.rule.replacement))
-                } else {
-                    pieces.append(.command(match.rule))
-                }
+                pieces.append(.command(match.rule))
                 cursor = match.range.upperBound
                 tokenIndex += match.tokenCount
             }

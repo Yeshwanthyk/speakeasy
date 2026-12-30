@@ -67,4 +67,31 @@ final class AppInstanceSelectorTests: XCTestCase {
             .terminateSelf(preferred: other)
         )
     }
+
+    func testRunningAppKeepsRunningWhenTheSameBundleLaunchesAgain() {
+        let running = AppInstanceSelector.Descriptor(
+            pid: 100, bundleURL: installedURL, launchDate: Date(timeIntervalSince1970: 1)
+        )
+        let extra = AppInstanceSelector.Descriptor(
+            pid: 200, bundleURL: installedURL, launchDate: Date(timeIntervalSince1970: 2)
+        )
+
+        XCTAssertEqual(AppInstanceSelector.decide(current: running, others: [extra]), .proceed)
+        XCTAssertEqual(AppInstanceSelector.decide(current: extra, others: [running]), .yieldToRunning(running))
+    }
+
+    func testEarlierPeerStillRemovesWorseInstalledCopies() {
+        let running = AppInstanceSelector.Descriptor(
+            pid: 100, bundleURL: installedURL, launchDate: Date(timeIntervalSince1970: 1)
+        )
+        let extra = AppInstanceSelector.Descriptor(
+            pid: 200, bundleURL: installedURL, launchDate: Date(timeIntervalSince1970: 2)
+        )
+        let build = AppInstanceSelector.Descriptor(pid: 300, bundleURL: buildURL)
+
+        XCTAssertEqual(
+            AppInstanceSelector.decide(current: running, others: [extra, build]),
+            .terminateOthers([300])
+        )
+    }
 }

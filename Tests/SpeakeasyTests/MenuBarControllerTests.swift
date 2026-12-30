@@ -28,12 +28,71 @@ final class MenuBarControllerTests: XCTestCase {
 
         XCTAssertEqual(menu.items.first?.title, "Speakeasy")
         XCTAssertNotNil(menu.items.first?.view)
-        XCTAssertTrue(menu.items.contains { $0.title == "Dictate with fn — transcripts appear here" })
+        XCTAssertTrue(menu.items.contains { $0.title == "No transcripts yet" })
         let settings = menu.items.first { $0.title == "Settings…" }
         XCTAssertEqual(settings?.keyEquivalent, ",")
         XCTAssertEqual(settings?.keyEquivalentModifierMask, [.command])
         XCTAssertEqual(menu.items.last?.title, "Quit Speakeasy")
-        XCTAssertTrue(menu.items.allSatisfy { $0.submenu == nil })
+        XCTAssertEqual(menu.items.filter { $0.submenu != nil }.map(\.title), ["Microphone", "Speech Model"])
+    }
+
+    func testDictationRowFollowsState() throws {
+        var recording = false
+        var busy = false
+        var toggles = 0
+        let controller = MenuBarController(
+            store: makeStore(),
+            toggleDictation: { toggles += 1 },
+            canCancelDictation: { busy },
+            isRecording: { recording }
+        )
+        let menu = NSMenu()
+
+        controller.menuNeedsUpdate(menu)
+        let start = try XCTUnwrap(menu.items.firstIndex { $0.title == "Start Dictation" })
+        XCTAssertTrue(menu.items[start].isEnabled)
+        menu.performActionForItem(at: start)
+        XCTAssertEqual(toggles, 1)
+
+        recording = true
+        busy = true
+        controller.menuNeedsUpdate(menu)
+        let stop = try XCTUnwrap(menu.items.first { $0.title == "Stop Dictation" })
+        XCTAssertTrue(stop.isEnabled)
+        XCTAssertTrue(menu.items.contains { $0.title == "Cancel Recording" })
+
+        recording = false
+        controller.menuNeedsUpdate(menu)
+        let waiting = try XCTUnwrap(menu.items.first { $0.title == "Start Dictation" })
+        XCTAssertFalse(waiting.isEnabled)
+    }
+
+    func testPickersMarkAndChangeSelection() throws {
+        var pickedMicrophone: String?
+        var pickedModel: ASRModelKind?
+        let controller = MenuBarController(
+            store: makeStore(),
+            currentASRModelKind: { .parakeet110M },
+            selectASRModel: { pickedModel = $0 },
+            isModelInstalled: { $0 == .parakeetUnified },
+            availableInputDevices: { [MicrophoneDevice(uid: "usb", name: "USB Mic")] },
+            selectInputDevice: { pickedMicrophone = $0 }
+        )
+        let menu = NSMenu()
+        controller.menuNeedsUpdate(menu)
+
+        let microphones = try XCTUnwrap(menu.items.first { $0.title == "Microphone" }?.submenu)
+        XCTAssertEqual(microphones.items.map(\.title), ["System Default", "USB Mic"])
+        XCTAssertEqual(microphones.items.map(\.state), [.on, .off])
+        microphones.performActionForItem(at: 1)
+        XCTAssertEqual(pickedMicrophone, "usb")
+
+        // Models that would need a download are left to Settings.
+        let models = try XCTUnwrap(menu.items.first { $0.title == "Speech Model" }?.submenu)
+        XCTAssertEqual(models.items.map(\.title), ["Parakeet Fast", "Parakeet Accurate", "", "All Models…"])
+        XCTAssertEqual(models.items.first?.state, .on)
+        models.performActionForItem(at: 1)
+        XCTAssertEqual(pickedModel, .parakeetUnified)
     }
 
     func testMenuCapsRecentsAndPreservesHistoryActions() {
@@ -47,7 +106,9 @@ final class MenuBarControllerTests: XCTestCase {
             "Transcript 8", "Transcript 7", "Transcript 6", "Transcript 5", "Transcript 4"
         ])
         XCTAssertTrue(menu.items.contains { $0.title == "Copy Last Transcript" })
-        XCTAssertTrue(menu.items.contains { $0.title == "Paste Last Transcript" })
+        let newest = menu.items.first { $0.representedObject as? String == "Transcript 8" }
+        XCTAssertEqual(newest?.keyEquivalent, "v")
+        XCTAssertEqual(newest?.keyEquivalentModifierMask, [.command, .shift])
         XCTAssertFalse(menu.items.contains { $0.title.hasPrefix("All Transcripts") })
     }
 

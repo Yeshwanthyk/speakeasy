@@ -110,7 +110,13 @@ struct SettingsView: View {
                     detail: "Meetings are unavailable until Speakeasy finishes starting."
                 )
             }
-        case .advanced: AdvancedPage(summary: model.summary, insights: model.insights)
+        case .advanced:
+            AdvancedPage(
+                summary: model.summary,
+                insights: model.insights,
+                typingWordsPerMinute: $model.typingWordsPerMinute,
+                openCorrections: model.openCorrections
+            )
         }
     }
 }
@@ -283,6 +289,25 @@ private struct GeneralPage: View {
                 detail: "Your latest words in one line beside the indicator. Off by default.",
                 isOn: Binding(get: { model.showsLiveTranscript }, set: { model.chooseLiveTranscript($0) })
             )
+        }
+
+        if let markup = model.markup {
+            SettingsCard(title: "Draw while dictating") {
+                SettingsRow(
+                    "Mark up the screen",
+                    detail: model.markupEnabled
+                        ? "While dictating, hold ⇧ and move the pointer to draw."
+                        : "Hold ⇧ while dictating to draw on screen. Needs Screen Recording."
+                ) {
+                    if model.markupEnabled {
+                        Label("On", systemImage: "checkmark.circle.fill")
+                            .font(SettingsType.rowDetail)
+                            .foregroundColor(.green)
+                    } else {
+                        Button("Allow Screen Recording…", action: markup.enable)
+                    }
+                }
+            }
         }
     }
 }
@@ -496,6 +521,15 @@ private struct MicrophonePage: View {
                 detail: "When the system input is a Bluetooth headset, record from the Mac's built-in microphone so your headphones keep full audio quality. Only applies to System Default.",
                 isOn: $model.avoidsBluetoothMicrophone
             )
+            Divider()
+            ToggleRow(
+                title: "Keep audio of dropped dictations",
+                detail: "Save the last 50 takes that produced no text, so soft or whispered speech can be replayed and tuned. Stored only on this Mac.",
+                isOn: $model.keepsRejectedAudio
+            )
+            SettingsRow("Dropped dictations", detail: "WAV files with a JSON note on why each was dropped.") {
+                Button("Show in Finder") { model.revealRejectedAudio() }
+            }
         }
 
         SettingsCard(title: "Input level") {
@@ -686,6 +720,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "Parakeet Fast"
         case .parakeetUnified: return "Parakeet Accurate"
+        case .cohereNano: return "Cohere Transcribe 2"
+        case .tinyASR: return "TinyASR"
         }
     }
 
@@ -693,6 +729,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "Small and quick. Great for everyday dictation and short messages."
         case .parakeetUnified: return "Larger and more precise with names, jargon, and long passages."
+        case .cohereNano: return "Close to Parakeet Accurate, faster, and half the download."
+        case .tinyASR: return "The smallest download. Better with technical words than Parakeet Fast."
         }
     }
 
@@ -700,6 +738,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "110M params"
         case .parakeetUnified: return "600M params"
+        case .cohereNano: return "450M params"
+        case .tinyASR: return "66M params"
         }
     }
 
@@ -707,6 +747,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "bolt.fill"
         case .parakeetUnified: return "sparkles"
+        case .cohereNano: return "waveform"
+        case .tinyASR: return "leaf.fill"
         }
     }
 
@@ -714,11 +756,28 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return .teal
         case .parakeetUnified: return .purple
+        case .cohereNano: return .orange
+        case .tinyASR: return .green
         }
     }
 
-    var settingsSpeed: Int { self == .parakeet110M ? 5 : 3 }
-    var settingsAccuracy: Int { self == .parakeet110M ? 3 : 5 }
+    var settingsSpeed: Int {
+        switch self {
+        case .parakeet110M: return 5
+        case .parakeetUnified: return 3
+        case .cohereNano: return 4
+        case .tinyASR: return 4
+        }
+    }
+
+    var settingsAccuracy: Int {
+        switch self {
+        case .parakeet110M: return 3
+        case .parakeetUnified: return 5
+        case .cohereNano: return 5
+        case .tinyASR: return 4
+        }
+    }
 }
 
 struct RatingDots: View {
@@ -1013,100 +1072,107 @@ private struct HistoryRow: View {
 private struct AdvancedPage: View {
     let summary: ProductivitySummary
     let insights: SettingsInsights
-
-    private static let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    @Binding var typingWordsPerMinute: Double
+    let openCorrections: () -> Void
 
     var body: some View {
-        LazyVGrid(columns: Self.columns, spacing: 10) {
-            StatTile(
-                symbol: "hourglass",
-                value: SettingsFormat.duration(summary.timeSavedMs), title: "Time saved",
-                detail: "vs typing at \(Int(ProductivitySummary.typingWordsPerMinute)) wpm"
-            )
-            StatTile(
-                symbol: "text.alignleft",
-                value: summary.lifetimeWords.formatted(), title: "Words dictated",
-                detail: "\(summary.todayWords.formatted()) today"
-            )
-            StatTile(
-                symbol: "waveform",
-                value: summary.lifetimeDictations.formatted(), title: "Dictations",
-                detail: "\(summary.todayDictations) today · ~\(insights.averageWordsPerDictation) words each"
-            )
-            StatTile(
-                symbol: "checkmark.seal",
-                value: SettingsFormat.percentage(summary.deliveryRate), title: "Delivered",
-                detail: "Inserted or copied successfully"
-            )
-        }
-
-        ActivityCard(insights: insights)
-        SpeedCard(summary: summary)
-        LatencyCard(summary: summary, insights: insights)
-        if !insights.outcomes.isEmpty { OutcomesCard(insights: insights) }
+        SavedCard(summary: summary, insights: insights, typingWordsPerMinute: $typingWordsPerMinute)
+        ActivityCard(days: insights.days)
+        FixedWordsCard(words: insights.fixedWords, openCorrections: openCorrections)
+        AppsCard(apps: insights.apps, total: insights.appTotal)
     }
 }
 
-private struct StatTile: View {
-    let symbol: String
-    let value: String
+/// Hours saved, recomputed live from the typing speed the user sets.
+private struct SavedCard: View {
+    let summary: ProductivitySummary
+    let insights: SettingsInsights
+    @Binding var typingWordsPerMinute: Double
+
+    private static let typingStep = 5.0
+
+    var body: some View {
+        SettingsCard {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(SettingsFormat.savedHeadline(summary.timeSavedMs(typingWordsPerMinute: typingWordsPerMinute)))
+                    .font(.system(size: 30, weight: .semibold, design: .rounded).monospacedDigit())
+                Text("\(summary.lifetimeWords.formatted()) words in \(summary.lifetimeDictations.formatted()) dictations, all time")
+                    .font(SettingsType.rowDetail)
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Divider()
+            HStack(alignment: .top, spacing: 0) {
+                Fact(
+                    title: "You speak",
+                    value: summary.speakingWordsPerMinute.map { "\(Int($0.rounded())) wpm" } ?? "—",
+                    detail: "measured"
+                )
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("You type").font(SettingsType.rowDetail).foregroundColor(.secondary)
+                    Stepper(
+                        value: $typingWordsPerMinute,
+                        in: TypingSpeedPreference.range,
+                        step: Self.typingStep
+                    ) {
+                        Text("\(Int(typingWordsPerMinute)) wpm")
+                            .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                    }
+                    .fixedSize()
+                    Text("most people type 40").font(SettingsType.rowDetail).foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Fact(title: "Per dictation", value: "\(insights.averageWordsPerDictation) words", detail: "on average")
+            }
+        }
+    }
+}
+
+private struct Fact: View {
     let title: String
+    let value: String
     let detail: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(title, systemImage: symbol)
-                .font(SettingsType.rowDetail.weight(.medium))
-                .foregroundColor(.secondary)
-            Text(value)
-                .font(.system(size: 22, weight: .semibold, design: .rounded).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-            Text(detail)
-                .font(SettingsType.rowDetail)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(SettingsType.rowDetail).foregroundColor(.secondary)
+            Text(value).font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+            Text(detail).font(SettingsType.rowDetail).foregroundColor(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, SettingsMetrics.rowInset)
-        .padding(.vertical, SettingsMetrics.cardPaddingY)
-        .settingsCardBackground()
         .accessibilityElement(children: .combine)
     }
 }
 
 private struct ActivityCard: View {
-    let insights: SettingsInsights
+    let days: [SettingsInsights.Day]
 
     var body: some View {
         SettingsCard(title: "Last \(SettingsInsights.chartDayCount) days") {
-            HStack(spacing: 6) {
-                if insights.streakDays > 0 {
-                    Chip(text: "\(insights.streakDays)-day streak", symbol: "flame")
-                }
-                Chip(text: "\(insights.chartWordsTotal.formatted()) words", symbol: "text.alignleft")
-                if let best = insights.bestDay {
-                    Chip(text: "Best: \(best.words.formatted()) on \(SettingsFormat.weekday.string(from: best.date))", symbol: "star")
-                }
-            }
-            DayBars(days: insights.days).frame(height: 120)
+            DayBars(days: days).frame(height: 130)
         }
     }
 }
 
+/// Dictations per day, count above each bar; hover shows words.
 private struct DayBars: View {
     let days: [SettingsInsights.Day]
 
     var body: some View {
-        let peak = max(days.map(\.words).max() ?? 0, 1)
+        let peak = max(days.map(\.dictations).max() ?? 0, 1)
         HStack(alignment: .bottom, spacing: 6) {
             ForEach(days) { day in
-                let summary = "\(SettingsFormat.dayTooltip.string(from: day.date)): \(day.words.formatted()) words, \(day.dictations) dictations"
-                VStack(spacing: 6) {
+                let summary = "\(SettingsFormat.dayTooltip.string(from: day.date)): \(day.dictations) dictations, \(day.words.formatted()) words"
+                VStack(spacing: 4) {
                     Spacer(minLength: 0)
+                    if day.dictations > 0 {
+                        Text("\(day.dictations)")
+                            .font(.system(size: 10, weight: day.isToday ? .semibold : .regular).monospacedDigit())
+                            .foregroundColor(day.isToday ? .primary : .secondary)
+                    }
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(Self.fill(for: day))
-                        .frame(height: max(3, 84 * CGFloat(day.words) / CGFloat(peak)))
+                        .frame(height: max(3, 84 * CGFloat(day.dictations) / CGFloat(peak)))
                     Text(SettingsFormat.weekdayInitial.string(from: day.date))
                         .font(.system(size: 10, weight: day.isToday ? .semibold : .regular))
                         .foregroundColor(day.isToday ? .primary : .secondary)
@@ -1121,120 +1187,58 @@ private struct DayBars: View {
 
     /// One accent: today at full strength, other days softer, empty days a well.
     private static func fill(for day: SettingsInsights.Day) -> Color {
-        guard day.words > 0 else { return SettingsColors.subtleFill }
+        guard day.dictations > 0 else { return SettingsColors.subtleFill }
         return day.isToday ? Color.accentColor : Color.accentColor.opacity(0.55)
     }
 }
 
-private struct SpeedCard: View {
-    let summary: ProductivitySummary
+private struct FixedWordsCard: View {
+    let words: [SettingsInsights.Tally]
+    let openCorrections: () -> Void
 
     var body: some View {
-        let typing = summary.estimatedTypingDurationMs
-        let speaking = summary.speakingDurationMs
-        let peak = max(typing, speaking, 1)
-        SettingsCard(title: "Speaking vs typing") {
-            BarRow(
-                title: "Typing (estimated)",
-                value: SettingsFormat.duration(typing),
-                fraction: typing / peak,
-                tint: Color.secondary.opacity(0.6)
-            )
-            BarRow(title: "Speaking", value: SettingsFormat.duration(speaking), fraction: speaking / peak, tint: .accentColor)
-            Text(summary.usesEstimatedSpeakingDuration
-                 ? "Older dictations use an estimated \(Int(ProductivitySummary.estimatedSpeakingWordsPerMinute)) words/min speaking pace."
-                 : "Speaking time is measured from your recordings.")
-                .font(SettingsType.rowDetail)
-                .foregroundColor(.secondary)
-        }
-    }
-}
-
-private struct LatencyCard: View {
-    let summary: ProductivitySummary
-    let insights: SettingsInsights
-
-    var body: some View {
-        SettingsCard(title: "Release to text") {
-            HStack(spacing: 24) {
-                LatencyFigure(title: "Typical", milliseconds: summary.releaseToTextP50Ms)
-                LatencyFigure(title: "Slowest 5%", milliseconds: summary.releaseToTextP95Ms)
-            }
-            if insights.latencySampleCount > 0 {
-                let peak = max(insights.latency.map(\.count).max() ?? 1, 1)
-                HStack(alignment: .bottom, spacing: 8) {
-                    ForEach(insights.latency) { bucket in
-                        VStack(spacing: 4) {
-                            Text("\(bucket.count)").font(.system(size: 10).monospacedDigit()).foregroundColor(.secondary)
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(bucket.count > 0 ? Palette.color(bucket.tone).opacity(0.85) : SettingsColors.subtleFill)
-                                .frame(height: max(3, 56 * CGFloat(bucket.count) / CGFloat(peak)))
-                            Text(bucket.id).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(bucket.id): \(bucket.count) dictations")
-                    }
-                }
-                .frame(height: 88, alignment: .bottom)
-                Text("Last \(insights.latencySampleCount) dictations, from releasing the shortcut to text being ready.")
+        SettingsCard(title: "Words Speakeasy fixed for you") {
+            if words.isEmpty {
+                Text("Fills in as your dictionary corrects new dictations.")
                     .font(SettingsType.rowDetail)
                     .foregroundColor(.secondary)
-            }
-        }
-    }
-}
-
-private struct LatencyFigure: View {
-    let title: String
-    let milliseconds: Double?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(SettingsType.rowDetail).foregroundColor(.secondary)
-            Text(SettingsFormat.latency(milliseconds))
-                .font(.system(size: 20, weight: .semibold, design: .rounded).monospacedDigit())
-                .foregroundColor(tint)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private var tint: Color {
-        guard let milliseconds else { return .secondary }
-        if milliseconds < 700 { return .green }
-        if milliseconds < 2_000 { return .yellow }
-        return .orange
-    }
-}
-
-private struct OutcomesCard: View {
-    let insights: SettingsInsights
-    private static let legendColumns = [GridItem(.adaptive(minimum: 170), alignment: .leading)]
-
-    var body: some View {
-        let total = max(insights.outcomeTotal, 1)
-        SettingsCard(title: "What happened to each dictation") {
-            GeometryReader { proxy in
-                HStack(spacing: 2) {
-                    ForEach(insights.outcomes) { share in
-                        Rectangle()
-                            .fill(Palette.color(share.tone))
-                            .frame(width: max(2, (proxy.size.width - 2 * CGFloat(insights.outcomes.count - 1)) * CGFloat(share.count) / CGFloat(total)))
-                    }
+            } else {
+                let peak = Double(max(words.first?.count ?? 1, 1))
+                ForEach(words) { word in
+                    BarRow(
+                        title: word.id,
+                        value: "\(word.count.formatted())×",
+                        fraction: Double(word.count) / peak,
+                        tint: .accentColor
+                    )
                 }
-                .clipShape(Capsule())
             }
-            .frame(height: 8)
-            .accessibilityHidden(true)
-            LazyVGrid(columns: Self.legendColumns, alignment: .leading, spacing: 6) {
-                ForEach(insights.outcomes) { share in
-                    HStack(spacing: 6) {
-                        Circle().fill(Palette.color(share.tone)).frame(width: 7, height: 7)
-                        Text(share.id)
-                        Text(share.count.formatted()).foregroundColor(.secondary).monospacedDigit()
-                    }
+            Button("Edit dictionary", action: openCorrections)
+                .buttonStyle(.link)
+                .font(SettingsType.rowDetail)
+        }
+    }
+}
+
+private struct AppsCard: View {
+    let apps: [SettingsInsights.Tally]
+    let total: Int
+
+    var body: some View {
+        SettingsCard(title: "Where you dictate") {
+            if apps.isEmpty || total == 0 {
+                Text("Fills in as you dictate into apps.")
                     .font(SettingsType.rowDetail)
-                    .accessibilityElement(children: .combine)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(apps) { app in
+                    let share = Double(app.count) / Double(total)
+                    BarRow(
+                        title: app.id,
+                        value: "\(Int((share * 100).rounded()))%",
+                        fraction: share,
+                        tint: .accentColor
+                    )
                 }
             }
         }
@@ -1242,22 +1246,6 @@ private struct OutcomesCard: View {
 }
 
 // MARK: - Building blocks
-
-/// Semantic colours for insight tones (good, slow, failed, …).
-private enum Palette {
-    static func color(_ tone: SettingsInsights.Tone) -> Color {
-        switch tone {
-        case .green: return .green
-        case .teal: return .teal
-        case .blue: return .blue
-        case .purple: return .purple
-        case .yellow: return .yellow
-        case .orange: return .orange
-        case .red: return .red
-        case .gray: return .gray
-        }
-    }
-}
 
 /// A settings section: an optional sentence-case label on the row text edge,
 /// above a raised card. Rows inside are separated with `Divider()`, which the
@@ -1366,23 +1354,6 @@ struct StatusPill: View {
     }
 }
 
-struct Chip: View {
-    let text: String
-    let symbol: String
-    var tint: Color = .secondary
-
-    var body: some View {
-        Label(text, systemImage: symbol)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(tint)
-            .lineLimit(1)
-            .fixedSize()
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(SettingsColors.subtleFill))
-    }
-}
-
 private struct BarRow: View {
     let title: String
     let value: String
@@ -1445,12 +1416,6 @@ enum SettingsFormat {
         return formatter
     }()
 
-    static let weekday: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.setLocalizedDateFormatFromTemplate("EEE")
-        return formatter
-    }()
-
     static let dayTooltip: DateFormatter = {
         let formatter = DateFormatter()
         formatter.setLocalizedDateFormatFromTemplate("EEE MMM d")
@@ -1465,22 +1430,11 @@ enum SettingsFormat {
 
     static func bytes(_ count: Int64) -> String { byteFormatter.string(fromByteCount: count) }
 
-    static func duration(_ milliseconds: Double) -> String {
-        let seconds = max(milliseconds, 0) / 1_000
-        if seconds < 60 { return "\(Int(seconds.rounded())) sec" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(Int(minutes.rounded())) min" }
-        return String(format: "%.1f hr", minutes / 60)
-    }
-
-    static func latency(_ milliseconds: Double?) -> String {
-        guard let milliseconds else { return "—" }
-        if milliseconds < 1_000 { return "\(Int(milliseconds.rounded())) ms" }
-        return String(format: "%.1f s", milliseconds / 1_000)
-    }
-
-    static func percentage(_ rate: Double?) -> String {
-        guard let rate else { return "—" }
-        return "\(Int((rate * 100).rounded()))%"
+    /// "6.6 hours saved", or minutes under an hour.
+    static func savedHeadline(_ milliseconds: Double) -> String {
+        let minutes = max(milliseconds, 0) / 60_000
+        if minutes < 60 { return "\(Int(minutes.rounded())) min saved" }
+        let hours = minutes / 60
+        return String(format: "%.1f hours saved", hours)
     }
 }

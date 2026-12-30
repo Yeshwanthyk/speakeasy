@@ -206,14 +206,12 @@ final class PersistencePropertyTests: XCTestCase {
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 8, day: 30, hour: 12)))
         forAll(Self.diagnosticsDocument) { document in
             let insights = SettingsInsights.make(document: document, now: now, calendar: calendar)
-            let finiteLatencies = document.latencySamples.compactMap(\.releaseToTextMs).count
             let summary = DiagnosticsFormatter.summary(document: document, today: "2026-08-30")
             return insights.days.count == SettingsInsights.chartDayCount
                 && insights.days.last?.isToday == true
                 && zip(insights.days, insights.days.dropFirst()).allSatisfy { $0.date < $1.date }
-                && (0...SettingsInsights.chartDayCount).contains(insights.streakDays)
-                && insights.latencySampleCount == finiteLatencies
-                && insights.outcomes.allSatisfy { $0.count > 0 }
+                && insights.apps.count <= SettingsInsights.maxApps
+                && insights.apps.allSatisfy { $0.count > 0 }
                 && summary.timeSavedMs >= 0
                 && summary.deliveryRate.map { $0.isFinite } ?? true
         }

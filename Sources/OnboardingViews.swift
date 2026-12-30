@@ -148,7 +148,7 @@ private struct ModelStep: View {
         VStack(spacing: OnboardingMetrics.sectionGap) {
             OnboardingHeading(
                 title: "Pick a speech model",
-                lead: "Both run entirely on this Mac. You can switch any time in Settings."
+                lead: "They all run entirely on this Mac. You can switch any time in Settings."
             )
             VStack(spacing: 10) {
                 ForEach(ASRModelKind.allCases, id: \.self) { kind in
@@ -337,12 +337,7 @@ private struct PermissionsStep: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 14) {
-                    if model.inputMonitoring != .granted {
-                        Button("Reset Input Monitoring", action: model.resetInputMonitoring)
-                    }
-                    Button("Restart Speakeasy", action: model.relaunch)
-                }
+                Button("Restart Speakeasy", action: model.relaunch)
                 .buttonStyle(.link)
                 .font(OnboardingType.rowDetail)
             }
@@ -374,13 +369,6 @@ private struct PermissionCopy {
             detail = status == .waiting
                 ? "Drag Speakeasy into the list, or switch it on if it is there"
                 : "Pastes your words into the app you're using"
-            buttonTitle = "Allow"
-        case .inputMonitoring:
-            symbol = "keyboard"
-            title = "Input Monitoring"
-            detail = status == .waiting
-                ? "Switch Speakeasy on in the list"
-                : "Notices your shortcut while other apps are in front"
             buttonTitle = "Allow"
         }
     }

@@ -110,7 +110,7 @@ jobs:
                 <pubDate>$(date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
                 <sparkle:version>$version</sparkle:version>
                 <sparkle:shortVersionString>$short</sparkle:shortVersionString>
-                <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+                <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
                 <enclosure url="$url" type="application/octet-stream" $signature/>
               </item>
             </channel>

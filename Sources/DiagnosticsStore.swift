@@ -92,23 +92,29 @@ struct OutcomeCounters: Codable, Equatable, Sendable {
 struct BackendCounters: Codable, Equatable, Sendable {
     var parakeet110M = 0
     var parakeetUnified = 0
+    var cohereNano = 0
+    var tinyASR = 0
     var unknown = 0
 
     mutating func increment(_ backend: String) {
         switch backend {
         case "parakeet-tdt-ctc-110m": parakeet110M += 1
         case "parakeet-unified-en": parakeetUnified += 1
+        case "cohere-transcribe-2.0-nano": cohereNano += 1
+        case "tinyasr-en": tinyASR += 1
         default: unknown += 1
         }
     }
 
     var all: [Int] {
-        [parakeet110M, parakeetUnified, unknown]
+        [parakeet110M, parakeetUnified, cohereNano, tinyASR, unknown]
     }
 
     private enum CodingKeys: String, CodingKey {
         case parakeet110M
         case parakeetUnified
+        case cohereNano
+        case tinyASR
         case unknown
     }
 
@@ -118,6 +124,8 @@ struct BackendCounters: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         parakeet110M = try container.decodeIfPresent(Int.self, forKey: .parakeet110M) ?? 0
         parakeetUnified = try container.decodeIfPresent(Int.self, forKey: .parakeetUnified) ?? 0
+        cohereNano = try container.decodeIfPresent(Int.self, forKey: .cohereNano) ?? 0
+        tinyASR = try container.decodeIfPresent(Int.self, forKey: .tinyASR) ?? 0
         unknown = try container.decodeIfPresent(Int.self, forKey: .unknown) ?? 0
     }
 
@@ -125,6 +133,8 @@ struct BackendCounters: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(parakeet110M, forKey: .parakeet110M)
         try container.encode(parakeetUnified, forKey: .parakeetUnified)
+        try container.encode(cohereNano, forKey: .cohereNano)
+        try container.encode(tinyASR, forKey: .tinyASR)
         try container.encode(unknown, forKey: .unknown)
     }
 }
@@ -247,22 +257,54 @@ struct LatencySample: Codable, Equatable, Sendable {
 
 struct DiagnosticsDocument: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 3
+    /// Most distinct keys kept in `correctionHits` or `deliveryApps`.
+    static let maxTallyKeys = 256
 
     let schemaVersion: Int
     var lifetime: AggregateStats
     var dailyBuckets: [DailyStats]
     var latencySamples: [LatencySample]
+    /// Delivered replacements per user correction, keyed by correction UUID.
+    var correctionHits: [String: Int]
+    /// Delivered dictations per receiving app, keyed by bundle ID.
+    var deliveryApps: [String: Int]
 
     init(
         lifetime: AggregateStats = AggregateStats(),
         dailyBuckets: [DailyStats] = [],
         latencySamples: [LatencySample] = [],
+        correctionHits: [String: Int] = [:],
+        deliveryApps: [String: Int] = [:],
         schemaVersion: Int = currentSchemaVersion
     ) {
         self.schemaVersion = schemaVersion
         self.lifetime = lifetime
         self.dailyBuckets = dailyBuckets
         self.latencySamples = latencySamples
+        self.correctionHits = correctionHits
+        self.deliveryApps = deliveryApps
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, lifetime, dailyBuckets, latencySamples, correctionHits, deliveryApps
+    }
+
+    /// The two tallies were added within schema 3; older files decode with
+    /// them empty.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        lifetime = try container.decode(AggregateStats.self, forKey: .lifetime)
+        dailyBuckets = try container.decode([DailyStats].self, forKey: .dailyBuckets)
+        latencySamples = try container.decode([LatencySample].self, forKey: .latencySamples)
+        correctionHits = try container.decodeIfPresent([String: Int].self, forKey: .correctionHits) ?? [:]
+        deliveryApps = try container.decodeIfPresent([String: Int].self, forKey: .deliveryApps) ?? [:]
+    }
+
+    /// Adds one to `key`, ignoring new keys once the tally is full.
+    static func increment(_ tally: inout [String: Int], _ key: String) {
+        guard tally[key] != nil || tally.count < maxTallyKeys else { return }
+        tally[key, default: 0] += 1
     }
 
     /// Largest counter a stored document may hold. Far below `Int.max`, so
@@ -274,7 +316,11 @@ struct DiagnosticsDocument: Codable, Equatable, Sendable {
     /// caps. Throws `PersistedDocumentError`.
     static func validated(from data: Data) throws -> DiagnosticsDocument {
         let decoded = try PersistedDocumentFile.decode(Self.self, from: data, schemaVersion: currentSchemaVersion)
-        guard decoded.lifetime.isInStoredRange, decoded.dailyBuckets.allSatisfy(\.aggregate.isInStoredRange) else {
+        let tallies = [decoded.correctionHits, decoded.deliveryApps]
+        guard decoded.lifetime.isInStoredRange,
+              decoded.dailyBuckets.allSatisfy(\.aggregate.isInStoredRange),
+              tallies.allSatisfy({ $0.count <= maxTallyKeys }),
+              tallies.allSatisfy({ $0.values.allSatisfy { (0...maxStoredCount).contains($0) } }) else {
             throw PersistedDocumentError.outOfRange
         }
         var seenDays: Set<String> = []
@@ -282,7 +328,9 @@ struct DiagnosticsDocument: Codable, Equatable, Sendable {
         return DiagnosticsDocument(
             lifetime: decoded.lifetime,
             dailyBuckets: Array(buckets.suffix(DiagnosticsStore.maxDailyBuckets)),
-            latencySamples: Array(decoded.latencySamples.suffix(DiagnosticsStore.maxLatencySamples))
+            latencySamples: Array(decoded.latencySamples.suffix(DiagnosticsStore.maxLatencySamples)),
+            correctionHits: decoded.correctionHits,
+            deliveryApps: decoded.deliveryApps
         )
     }
 }
@@ -302,6 +350,34 @@ struct ProductivitySummary: Equatable, Sendable {
     let usesEstimatedSpeakingDuration: Bool
     let releaseToTextP50Ms: Double?
     let releaseToTextP95Ms: Double?
+    /// Words and time from dictations whose speaking time was measured.
+    let measuredWordCount: Int
+    let measuredSpeakingDurationMs: Double
+
+    /// Pace across measured dictations; nil until there is enough to say.
+    var speakingWordsPerMinute: Double? {
+        guard measuredWordCount > 0, measuredSpeakingDurationMs >= 60_000 else { return nil }
+        return Double(measuredWordCount) / (measuredSpeakingDurationMs / 60_000)
+    }
+
+    /// Time saved against typing every dictated word at `wordsPerMinute`.
+    func timeSavedMs(typingWordsPerMinute wordsPerMinute: Double) -> Double {
+        guard wordsPerMinute > 0 else { return 0 }
+        let typingMs = Double(lifetimeWords) / wordsPerMinute * 60_000
+        return max(typingMs - speakingDurationMs, 0)
+    }
+}
+
+/// The user's typing speed for the time-saved estimate, set on the Advanced page.
+enum TypingSpeedPreference {
+    static let key = "typingWordsPerMinute"
+    static let range: ClosedRange<Double> = 20...150
+
+    static func wordsPerMinute(_ defaults: UserDefaults = .standard) -> Double {
+        let stored = defaults.double(forKey: key)
+        guard stored > 0 else { return ProductivitySummary.typingWordsPerMinute }
+        return min(max(stored, range.lowerBound), range.upperBound)
+    }
 }
 
 enum DiagnosticsFormatter {
@@ -343,7 +419,9 @@ enum DiagnosticsFormatter {
             releaseToTextP95Ms: percentile(
                 0.95,
                 values: document.latencySamples.compactMap(\.releaseToTextMs)
-            )
+            ),
+            measuredWordCount: measuredWords,
+            measuredSpeakingDurationMs: max(lifetime.speakingDurationMs, 0)
         )
     }
 
@@ -434,7 +512,10 @@ final class DiagnosticsStore {
                 - (trace.graceDurationMs ?? 0),
             0
         )
-        let speakingDurationMs = wordCount > 0 ? activeSpeakingDurationMs : nil
+        let speakingDurationMs = wordCount > 0
+            && !Self.isIdleHold(durationMs: activeSpeakingDurationMs, wordCount: wordCount)
+            ? activeSpeakingDurationMs
+            : nil
         document.lifetime.record(
             backend: trace.backend,
             outcome: outcome,
@@ -470,6 +551,15 @@ final class DiagnosticsStore {
             }
         }
 
+        if outcome == .eventsPosted || outcome == .clipboardUpdated {
+            for id in trace.firedCorrectionIDs {
+                DiagnosticsDocument.increment(&document.correctionHits, id.uuidString)
+            }
+            if outcome == .eventsPosted, let bundleID = trace.deliveryBundleID {
+                DiagnosticsDocument.increment(&document.deliveryApps, bundleID)
+            }
+        }
+
         let sample = LatencySample(timings: timings)
         if !sample.isEmpty {
             document.latencySamples.append(sample)
@@ -481,6 +571,15 @@ final class DiagnosticsStore {
         }
 
         return scheduleWrite()
+    }
+
+    /// A long hold with very few words: the shortcut was left on, so its
+    /// duration says nothing about speaking pace. Such takes fall back to
+    /// the estimated pace instead of counting as slow speech.
+    static func isIdleHold(durationMs: Double, wordCount: Int) -> Bool {
+        guard durationMs > 30_000 else { return false }
+        let wordsPerMinute = Double(wordCount) / (durationMs / 60_000)
+        return wordsPerMinute < 40
     }
 
     private static func aggregate(

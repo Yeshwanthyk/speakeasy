@@ -1,0 +1,312 @@
+//! Reads a recognizer's file (`.tzf`, TZF1 to TZF7): settings, texts, weights and pieces of words.
+//! Every size is checked against the file, so a damaged one is an error, never a crash.
+namespace ears.tensors
+
+/// What is wrong with a file.
+pub struct Wrong { pub why: str }
+
+pub struct Tensors {
+    file: Vec<u8>,
+    cfg: Map<str, i32>,
+    /// Language codes and writing rules (TZF3 on).
+    pub text: Map<str, str>,
+    t: Map<str, Tensor>,
+    pub pieces: Vec<str>,
+}
+
+/// Where a weight's numbers are in the file.
+struct Tensor {
+    rows: u64,
+    /// Weights in a row.
+    cols: u64,
+    /// 0: floats; 8 or 4: integers of that many bits.
+    bits: u64,
+    at: u64,
+    /// One scale per `group` weights of a row, rows filled up to `row` weights.
+    group: u64,
+    row: u64,
+    scale: Vec<f32>,
+}
+
+const TRUNCATED: str = "model file: truncated"
+const BAD: str = "model file: corrupted tensor header"
+const MISSING: str = "model file: a tensor is missing (corrupted or wrong version?)"
+const SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
+const SETTING: str = "model file: a setting is missing or out of range (corrupted or wrong version?)"
+/// More weights than any real file holds: keeps products of sizes far from overflowing.
+const MOST: u64 = 1 << 32
+
+pub fn shape() -> Wrong { Wrong { why: SHAPE } }
+
+pub struct Reader {
+    at: u64
+}
+
+/// Where the next `n` bytes start, once checked.
+pub fn Reader.take(mut r: Reader, b: [u8], n: u64) -> u64 fails { Wrong } {
+    if n > b.len() - r.at { fail Wrong { why: TRUNCATED } }
+    let at = r.at
+    r.at += n
+    at
+}
+
+pub fn Reader.align(mut r: Reader, b: [u8]) {
+    let up = (r.at + 3) / 4 * 4
+    r.at = if up < b.len() { up } else { b.len() }
+}
+
+pub fn Reader.byte(mut r: Reader, b: [u8]) -> u64 fails { Wrong } { b[r.take(b, 1)?].to_u64() }
+
+pub fn Reader.word(mut r: Reader, b: [u8]) -> u64 fails { Wrong } { u32_at(b, r.take(b, 4)?).to_u64() }
+
+pub fn Reader.text(mut r: Reader, b: [u8]) -> str fails { Wrong } {
+    let at = r.take(b, 2)?
+    let n = b[at].to_u64() | (b[at + 1].to_u64() << 8)
+    let from = r.take(b, n)?
+    std.text.from_utf8_slice(b[from..from + n]) catch { _ => fail Wrong { why: "model file: bad utf-8" } }
+}
+
+pub fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+pub fn f32_at(b: [u8], at: u64) -> f32 { std.f32.from_bits(u32_at(b, at)) }
+
+/// A half precision float.
+pub fn half(h: u32) -> f32 {
+    let s = h >> 15
+    let e = (h >> 10) & 0x1f
+    let m = h & 0x3ff
+    if e == 0 {
+        let v = m.to_f32() / 16777216.0
+        return if s == 1 { -v } else { v }
+    }
+    let up: u32 = if e == 31 { 0xff } else { e + 112 }
+    std.f32.from_bits((s << 31) | (up << 23) | (m << 13))
+}
+
+pub fn Tensors.parse(move file: Vec<u8>) -> Tensors fails { Wrong } {
+    let r = Reader { at: 0 }
+    let at = r.take(file, 4)?
+    let version = file[at + 3]
+    if !(file[at] == 'T' && file[at + 1] == 'Z' && file[at + 2] == 'F' && version >= '1' && version <= '7') {
+        fail Wrong { why: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)" }
+    }
+    let cfg = Map.new<str, i32>()
+    for _ in 0..r.word(file)? {
+        let k = r.text(file)?
+        cfg.insert(k, signed(r.word(file)?))
+    }
+    let text = Map.new<str, str>()
+    if version >= '3' {
+        for _ in 0..r.word(file)? {
+            let k = r.text(file)?
+            text.insert(k, r.text(file)?)
+        }
+    }
+    let t = Map.new<str, Tensor>()
+    for _ in 0..r.word(file)? {
+        let k = r.text(file)?
+        t.insert(k, read_tensor(file, mut r, version >= '2')?)
+    }
+    let pieces = Vec.new<str>()
+    for _ in 0..r.word(file)? { pieces.push(r.text(file)?) }
+    Tensors { file, cfg, text, t, pieces }
+}
+
+fn read_tensor(b: [u8], mut r: Reader, mixed: bool) -> Tensor fails { Wrong } {
+    let whole = mixed && r.byte(b)? == 1
+    let rows: u64 = 1
+    let n: u64 = 1
+    let nd = r.byte(b)?
+    for i in 0..nd {
+        let d = r.word(b)?
+        n *= d
+        if n > MOST { fail Wrong { why: BAD } }
+        if i == 0 { rows = d }
+    }
+    let cols = if rows == 0 { 0 } else { n / rows }
+    if !whole {
+        r.align(b)
+        let at = r.take(b, n * 4)?
+        return Tensor { rows, cols, bits: 0, at, group: 1, row: cols, scale: Vec.new() }
+    }
+    let bits = r.byte(b)?
+    let group = r.word(b)?
+    let halves = r.byte(b)? == 1
+    if nd == 0 || n == 0 || group == 0 { fail Wrong { why: BAD } }
+    if bits != 8 && bits != 4 { fail Wrong { why: "model file: unsupported integer width" } }
+    r.align(b)
+    let row = (cols + group - 1) / group * group
+    let total = rows * row
+    if total > MOST { fail Wrong { why: BAD } }
+    let at = r.take(b, if bits == 8 { total } else { (total + 1) / 2 })?
+    r.align(b)
+    let ns = total / group
+    let size: u64 = if halves { 2 } else { 4 }
+    let from = r.take(b, ns * size)?
+    let scale = Vec.with_capacity<f32>(ns)
+    for i in 0..ns {
+        let p = from + i * size
+        scale.push(if halves { half(b[p].to_u32() | (b[p + 1].to_u32() << 8)) } else { f32_at(b, p) })
+    }
+    Tensor { rows, cols, bits, at, group, row, scale }
+}
+
+/// Weight (r, c) as an integer, before its scale.
+@inline(always)
+fn code(t: Tensor, file: [u8], r: u64, c: u64) -> i32 {
+    let i = r * t.row + c
+    if t.bits == 8 {
+        let v = file[t.at + i].to_i32()
+        if v > 127 { v - 256 } else { v }
+    } else {
+        let v = file[t.at + i / 2]
+        (if i % 2 == 0 { v & 15 } else { v >> 4 }).to_i32() - 8
+    }
+}
+
+/// Weight (r, c).
+fn value(t: Tensor, file: [u8], r: u64, c: u64) -> f32 {
+    if t.bits == 0 { return f32_at(file, t.at + (r * t.cols + c) * 4) }
+    code(t, file, r, c).to_f32() * t.scale[r * (t.row / t.group) + c / t.group]
+}
+
+/// A setting, which must be in lo..=hi.
+pub fn Tensors.setting(w: Tensors, k: str, lo: u64, hi: u64) -> u64 fails { Wrong } {
+    let v = w.cfg.lookup_str(k) ?? -1
+    if v < 0 || v.to_u64() < lo || v.to_u64() > hi { fail Wrong { why: SETTING } }
+    v.to_u64()
+}
+
+/// A setting that may be left out.
+pub fn Tensors.maybe(w: Tensors, k: str) -> Option<i32> { w.cfg.lookup_str(k) }
+
+pub fn Tensors.has(w: Tensors, k: str) -> bool { w.t.contains_str(k) }
+
+/// A weight's rows and values in a row.
+pub fn Tensors.size(w: Tensors, k: str) -> (u64, u64) fails { Wrong } {
+    let .Some(t) = w.t.get_view_str(k) else { fail Wrong { why: MISSING } }
+    (t.rows, t.cols)
+}
+
+/// A weight's values as floats, row after row.
+pub fn Tensors.all(w: Tensors, k: str) -> Vec<f32> fails { Wrong } {
+    let .Some(t) = w.t.get_view_str(k) else { fail Wrong { why: MISSING } }
+    let out = Vec.with_capacity<f32>(t.rows * t.cols)
+    if t.bits == 0 {
+        let b = w.file[t.at..t.at + t.rows * t.cols * 4]
+        for i in 0..t.rows * t.cols { out.push(std.f32.from_bits(std.bytes.load_u32_le(b, i * 4))) }
+    } else if t.bits == 4 && t.row % 2 == 1 {
+        // rows that begin in the middle of a byte
+        for r in 0..t.rows { for c in 0..t.cols { out.push(value(t, w.file, r, c)) } }
+    } else {
+        let row = t.row * t.bits / 8
+        for r in 0..t.rows {
+            let b = w.file[t.at + r * row..t.at + (r + 1) * row]
+            for g in 0..t.row / t.group {
+                let s = t.scale[r * (t.row / t.group) + g]
+                let end = if (g + 1) * t.group < t.cols { (g + 1) * t.group } else { t.cols }
+                if t.bits == 8 {
+                    for c in g * t.group..end { out.push(((b[c].to_i32() ^ 128) - 128).to_f32() * s) }
+                } else {
+                    for c in g * t.group..end { out.push((((b[c / 2].to_i32() >> (c % 2 * 4).to_i32()) & 15) - 8).to_f32() * s) }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A weight of exactly n values.
+pub fn Tensors.vec(w: Tensors, k: str, n: u64) -> Vec<f32> fails { Wrong } {
+    let v = w.all(k)?
+    if v.len() != n { fail Wrong { why: SHAPE } }
+    v
+}
+
+/// A weight of lo..=hi values.
+pub fn Tensors.vec_in(w: Tensors, k: str, lo: u64, hi: u64) -> Vec<f32> fails { Wrong } {
+    let v = w.all(k)?
+    if v.len() < lo || v.len() > hi { fail Wrong { why: SHAPE } }
+    v
+}
+
+pub fn Tensors.scalar(w: Tensors, k: str) -> f32 fails { Wrong } { w.vec(k, 1)?[0] }
+
+/// `k`.weight (n x kk; n 0: any) and, with `bias`, `k`.bias. Integer weights stay integers when
+/// their groups cut the row exactly, in steps of 16.
+pub fn Tensors.linear(w: Tensors, k: str, bias: bool, n: u64, kk: u64) -> ears.linear.Linear fails { Wrong } {
+    w.linear_named("$k.weight", if bias { "$k.bias" } else { "" }, n, kk)?
+}
+
+/// As `linear`, by the weights' whole names (`bias` empty: none).
+pub fn Tensors.linear_named(w: Tensors, name: str, bias: str, n: u64, kk: u64) -> ears.linear.Linear fails { Wrong } {
+    let .Some(t) = w.t.get_view_str(name) else { fail Wrong { why: MISSING } }
+    if t.rows == 0 || (n > 0 && n != t.rows) || t.cols != kk || kk == 0 { fail Wrong { why: SHAPE } }
+    let b = if bias.len() > 0 { w.vec(bias, t.rows)? } else { Vec.new<f32>() }
+    let f = w.file[0..]
+    let g = t.group
+    if t.bits > 0 && t.row == kk && g % 32 == 0 {
+        let q = ears.linear.Quant.from_rows(t.rows, kk, g, t.bits == 4, f[t.at..t.at + t.rows * kk * t.bits / 8], t.scale)
+        return ears.linear.Linear { w: .Int(q), b }
+    }
+    if t.bits > 0 && t.row == kk && g % 16 == 0 {
+        let q = ears.linear.Quant.new(t.rows, kk, g, t.bits == 4, { j: u64, p: u64 => code(t, f, j, p) }, { j: u64, c: u64 => t.scale[j * (kk / g) + c] })
+        return ears.linear.Linear { w: .Int(q), b }
+    }
+    ears.linear.Linear { w: .F32(ears.linear.Packed.from_rows(w.all(name)?, t.rows, kk)), b }
+}
+
+/// Some rows of `k`.weight and `k`.bias, column p of a row being the file's column `col(p)`. Byte
+/// weights with one scale a row stay bytes.
+pub fn Tensors.picked(w: Tensors, k: str, rows: [u32], kk: u64, col: u64 -> u64) -> ears.linear.Linear fails { Wrong } {
+    let .Some(t) = w.t.get_view_str("$k.weight") else { fail Wrong { why: MISSING } }
+    if t.cols != kk || kk == 0 { fail Wrong { why: SHAPE } }
+    let bias = w.vec("$k.bias", t.rows)?
+    let b = Vec.with_capacity<f32>(rows.len())
+    for r in rows {
+        if r.to_u64() >= t.rows { fail Wrong { why: SHAPE } }
+        b.push(bias[r])
+    }
+    let f = w.file[0..]
+    let n = rows.len()
+    if t.bits == 8 && t.row == kk && t.group == kk {
+        let cols = Vec.with_capacity<u64>(kk)
+        for p in 0..kk { cols.push(col(p)) }
+        let q = ears.linear.QuantF.from_rows(f[t.at..t.at + t.rows * kk], rows, cols, { j: u64 => t.scale[rows[j]] })
+        return ears.linear.Linear { w: .Byte(q), b }
+    }
+    let v = Vec.with_capacity<f32>(n * kk)
+    for r in rows { for p in 0..kk { v.push(value(t, f, r.to_u64(), col(p))) } }
+    ears.linear.Linear { w: .F32(ears.linear.Packed.from_rows(v, n, kk)), b }
+}
+
+/// A 3x3 convolution `k` (cout x cin x 3 x 3) over rows laid out tap by tap: column
+/// (a * 3 + b) * cin + ci is weight ci * 9 + a * 3 + b of the file.
+pub fn Tensors.conv(w: Tensors, k: str, cout: u64, cin: u64) -> ears.linear.Linear fails { Wrong } {
+    let .Some(t) = w.t.get_view_str("$k.weight") else { fail Wrong { why: MISSING } }
+    let kk = 9 * cin
+    if t.rows != cout || t.cols != kk { fail Wrong { why: SHAPE } }
+    let b = w.vec("$k.bias", cout)?
+    let f = w.file[0..]
+    if t.bits > 0 && t.row == kk && t.group == kk && kk % 16 == 0 {
+        let q = ears.linear.Quant.new(cout, kk, kk, t.bits == 4, { j: u64, p: u64 => code(t, f, j, (p % cin) * 9 + p / cin) }, { j: u64, c: u64 => t.scale[j] })
+        return ears.linear.Linear { w: .Int(q), b }
+    }
+    let v = Vec.with_capacity<f32>(cout * kk)
+    for j in 0..cout { for p in 0..kk { v.push(value(t, f, j, (p % cin) * 9 + p / cin)) } }
+    ears.linear.Linear { w: .F32(ears.linear.Packed.from_rows(v, cout, kk)), b }
+}
+
+/// 32 bits read as a signed number.
+fn signed(v: u64) -> i32 { (if v >= 0x8000_0000 { v.to_i64() - 0x1_0000_0000 } else { v.to_i64() }).to_i32() }
+
+/// Byte weights with one scale a row, as they are in the file: codes, scales. None: another kind.
+pub fn Tensors.bytes(w: Tensors, k: str) -> Option<(Vec<i8>, Vec<f32>)> {
+    let .Some(t) = w.t.get_view_str(k) else { return .None }
+    if t.bits != 8 || t.row != t.cols || t.group != t.cols { return .None }
+    let q = Vec.with_capacity<i8>(t.rows * t.cols)
+    for v in w.file[t.at..t.at + t.rows * t.cols] { q.push(((v.to_i32() ^ 128) - 128).to_i8()) }
+    .Some((q, t.scale.clone()))
+}

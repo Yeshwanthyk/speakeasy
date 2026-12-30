@@ -16,9 +16,8 @@ final class DictationTextDecisionTests: XCTestCase {
     }
 
     func testAcceptedTextIsTrimmedAndCorrected() throws {
-        let processor = try TranscriptPostProcessor(corrections: [
-            TranscriptCorrection(heard: "kudo", written: "CUDA")
-        ])
+        let cuda = TranscriptCorrection(heard: "kudo", written: "CUDA")
+        let processor = try TranscriptPostProcessor(corrections: [cuda])
 
         XCTAssertEqual(
             evaluate("  kudo question mark \n", postProcessor: processor),
@@ -29,7 +28,8 @@ final class DictationTextDecisionTests: XCTestCase {
                     stageChanges: [
                         StageChange(stage: "commands", count: 1),
                         StageChange(stage: "exactCorrections", count: 1)
-                    ]
+                    ],
+                    firedCorrectionIDs: [cuda.id]
                 )
             )
         )

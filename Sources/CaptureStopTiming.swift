@@ -3,7 +3,7 @@ import Foundation
 /// Tracks audio callback cadence via EMA and computes adaptive grace interval
 /// for `endRecording()`. Pure value type — no `AVAudioEngine` dependency.
 struct CaptureStopTiming {
-    static let minGrace: TimeInterval = 0.040     // 40 ms floor
+    static let minGrace: TimeInterval = 0.060     // 60 ms floor: keeps the end of the last word
     static let maxGrace: TimeInterval = 0.200     // 200 ms ceiling
     static let fallbackGrace: TimeInterval = 0.100  // used when < 4 callbacks recorded
 

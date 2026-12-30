@@ -13,7 +13,7 @@ private enum MenuBarActivity {
         case .listening:
             return "Listening"
         case .transcribing:
-            return "Transcribing locally"
+            return "Transcribing…"
         }
     }
 
@@ -29,55 +29,67 @@ private enum MenuBarActivity {
     }
 }
 
+/// One native-looking row: a status dot in the leading gutter, the status
+/// in line with the item titles, and the shortcut where key equivalents sit.
+/// While recording, a level bar takes the shortcut's place.
 private final class MenuHeaderView: NSView {
+    private static let height: CGFloat = 30
+    /// Where icon-less menu item titles start, measured on macOS 26.
+    private static let titleInset: CGFloat = 18
+    private static let trailingInset: CGFloat = 14
+    private static let levelBarWidth: CGFloat = 64
+
     private let statusDot = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
+    private let shortcutLabel: NSTextField
+    private let levelBar = MenuLevelBar()
 
-    init(activity: MenuBarActivity, shortcut: DictationShortcut) {
-        super.init(frame: NSRect(x: 0, y: 0, width: 380, height: 68))
+    init(width: CGFloat, activity: MenuBarActivity, shortcut: DictationShortcut) {
+        shortcutLabel = NSTextField(labelWithString: shortcut.displayName)
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
+        // NSMenu widens custom views to the widest row; keep the right edge pinned.
+        autoresizingMask = [.width]
 
-        let icon = NSImageView(frame: NSRect(x: 12, y: 12, width: 44, height: 44))
-        icon.image = SpeakeasyBrand.appIcon
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        addSubview(icon)
+        let font = NSFont.menuFont(ofSize: 0)
+        let lineHeight = ceil(font.ascender - font.descender + font.leading) + 2
+        let textY = (Self.height - lineHeight) / 2
 
-        let title = NSTextField(labelWithString: "Speakeasy")
-        title.frame = NSRect(x: 66, y: 36, width: 196, height: 20)
-        title.font = .systemFont(ofSize: 14, weight: .semibold)
-        title.textColor = .labelColor
-        addSubview(title)
-
-        statusDot.frame = NSRect(x: 67, y: 20, width: 7, height: 7)
+        statusDot.frame = NSRect(x: 7, y: (Self.height - 6) / 2, width: 6, height: 6)
         statusDot.wantsLayer = true
-        statusDot.layer?.cornerRadius = 3.5
+        statusDot.layer?.cornerRadius = 3
         addSubview(statusDot)
 
-        statusLabel.frame = NSRect(x: 81, y: 14, width: 188, height: 19)
-        statusLabel.font = .systemFont(ofSize: 11, weight: .regular)
-        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.font = .systemFont(ofSize: font.pointSize, weight: .medium)
+        statusLabel.textColor = .labelColor
+        // Label cells inset their text by 2 pt.
+        statusLabel.frame = NSRect(x: Self.titleInset - 2, y: textY, width: width / 2, height: lineHeight)
         addSubview(statusLabel)
 
-        let keycap = NSView()
-        keycap.wantsLayer = true
-        keycap.layer?.backgroundColor = NSColor.quaternaryLabelColor.withAlphaComponent(0.18).cgColor
-        keycap.layer?.borderColor = NSColor.separatorColor.cgColor
-        keycap.layer?.borderWidth = 1
-        keycap.layer?.cornerRadius = 6
-        keycap.toolTip = "\(shortcut.accessibilityName) starts and stops dictation"
-        let shortcutLabel = NSTextField(labelWithString: shortcut.displayName)
-        shortcutLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-        shortcutLabel.textColor = .secondaryLabelColor
-        shortcutLabel.alignment = .center
-        shortcutLabel.lineBreakMode = .byTruncatingMiddle
-        shortcutLabel.sizeToFit()
-        let labelHeight = shortcutLabel.frame.height
-        let keycapWidth = min(max(shortcutLabel.frame.width + 18, 36), 120)
-        keycap.frame = NSRect(x: 366 - keycapWidth, y: 22, width: keycapWidth, height: 24)
-        shortcutLabel.frame = NSRect(x: 0, y: (24 - labelHeight) / 2, width: keycapWidth, height: labelHeight)
-        keycap.addSubview(shortcutLabel)
-        addSubview(keycap)
+        shortcutLabel.font = font
+        shortcutLabel.textColor = .tertiaryLabelColor
+        shortcutLabel.alignment = .right
+        shortcutLabel.toolTip = "\(shortcut.accessibilityName) starts and stops dictation"
+        let shortcutWidth = min(ceil(shortcutLabel.intrinsicContentSize.width), 140)
+        shortcutLabel.frame = NSRect(
+            x: width - Self.trailingInset - shortcutWidth + 2,
+            y: textY,
+            width: shortcutWidth,
+            height: lineHeight
+        )
+        shortcutLabel.autoresizingMask = [.minXMargin]
+        addSubview(shortcutLabel)
 
-        update(activity: activity)
+        levelBar.frame = NSRect(
+            x: width - Self.trailingInset - Self.levelBarWidth,
+            y: (Self.height - 4) / 2,
+            width: Self.levelBarWidth,
+            height: 4
+        )
+        levelBar.autoresizingMask = [.minXMargin]
+        levelBar.setAccessibilityLabel("Microphone input level")
+        addSubview(levelBar)
+
+        update(activity: activity, level: 0)
     }
 
     @available(*, unavailable)
@@ -85,10 +97,32 @@ private final class MenuHeaderView: NSView {
         nil
     }
 
-    func update(activity: MenuBarActivity) {
+    func update(activity: MenuBarActivity, level: Float) {
         statusDot.layer?.backgroundColor = activity.color.cgColor
-        statusLabel.stringValue = activity.title
-        setAccessibilityLabel("Speakeasy, \(activity.title)")
+        if statusLabel.stringValue != activity.title {
+            statusLabel.stringValue = activity.title
+            setAccessibilityLabel("Speakeasy, \(activity.title)")
+        }
+        let recording = activity == .listening
+        shortcutLabel.isHidden = recording
+        levelBar.isHidden = !recording
+        levelBar.level = recording ? level : 0
+    }
+}
+
+/// A thin capsule meter shown in the header while recording.
+private final class MenuLevelBar: NSView {
+    var level: Float = 0 {
+        didSet { if oldValue != level { needsDisplay = true } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        NSColor.labelColor.withAlphaComponent(0.12).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let width = max(bounds.height, bounds.width * CGFloat(min(max(level, 0), 1)))
+        NSColor.systemRed.setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: width, height: bounds.height), xRadius: radius, yRadius: radius).fill()
     }
 }
 
@@ -96,9 +130,10 @@ private final class MenuHeaderView: NSView {
 /// `NSMenuDelegate.menuNeedsUpdate`, so no work runs on the transcription path.
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
-    private static let titleMaxLength = 54
+    /// Leaves room for the ⇧⌘V key equivalent on the newest row.
+    private static let titleMaxWidth: CGFloat = 228
     private static let recentTranscriptLimit = 5
-    private static let menuWidth: CGFloat = 380
+    private static let menuWidth: CGFloat = 300
 
     private let store: TranscriptStore
     private let diagnosticsStore: DiagnosticsStore?
@@ -115,6 +150,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let setDictationShortcut: (DictationShortcut) -> DictationShortcutUpdateResult
     private let setShortcutCaptureActive: (Bool) -> Void
     private let canChangeDictationShortcut: () -> Bool
+    private let toggleDictation: () -> Void
+    private let isModelInstalled: (ASRModelKind) -> Bool
     private let cancelDictation: () -> Void
     private let canCancelDictation: () -> Bool
     private let isRecording: () -> Bool
@@ -128,8 +165,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let canSelectInputDevice: () -> Bool
     private let microphoneLevelSnapshot: () -> MicrophoneLevelSnapshot
     private var levelTimer: Timer?
-    private weak var levelMeter: LevelMeterView?
-    private weak var levelStatus: NSTextField?
+    private weak var headerView: MenuHeaderView?
     private var levelSampler = LiveLevelSampler()
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
@@ -177,6 +213,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         setDictationShortcut: @escaping (DictationShortcut) -> DictationShortcutUpdateResult = { _ in .success },
         setShortcutCaptureActive: @escaping (Bool) -> Void = { _ in },
         canChangeDictationShortcut: @escaping () -> Bool = { true },
+        toggleDictation: @escaping () -> Void = {},
+        isModelInstalled: @escaping (ASRModelKind) -> Bool = { _ in true },
         cancelDictation: @escaping () -> Void = {},
         canCancelDictation: @escaping () -> Bool = { false },
         isRecording: @escaping () -> Bool = { false },
@@ -207,6 +245,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.setDictationShortcut = setDictationShortcut
         self.setShortcutCaptureActive = setShortcutCaptureActive
         self.canChangeDictationShortcut = canChangeDictationShortcut
+        self.toggleDictation = toggleDictation
+        self.isModelInstalled = isModelInstalled
         self.cancelDictation = cancelDictation
         self.canCancelDictation = canCancelDictation
         self.isRecording = isRecording
@@ -231,6 +271,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.minimumWidth = Self.menuWidth
         statusItem.menu = menu
+    }
+
+    /// Turns the menu bar mark red while the microphone records.
+    func showRecordingIcon(_ recording: Bool) {
+        statusItem.button?.image = recording
+            ? SpeakeasyBrand.statusBarRecordingImage
+            : SpeakeasyBrand.statusBarImage
     }
 
     func showFeedback(_ event: UserFeedbackEvent) {
@@ -272,173 +319,120 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.minimumWidth = Self.menuWidth
 
         addHeader(to: menu)
-        menu.addItem(makeLevelItem())
 
         if let transientFeedback {
-            menu.addItem(.separator())
-            let feedbackItem = NSMenuItem(
-                title: transientFeedback.message,
-                action: nil,
-                keyEquivalent: ""
-            )
-            feedbackItem.image = Self.symbol(
-                transientFeedback.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
-                accessibilityDescription: transientFeedback.message
-            )
+            let feedbackItem = NSMenuItem(title: transientFeedback.message, action: nil, keyEquivalent: "")
+            let symbol = transientFeedback.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+            feedbackItem.image = Self.symbol(symbol, accessibilityDescription: transientFeedback.message)
             feedbackItem.isEnabled = false
             menu.addItem(feedbackItem)
-        }
-
-        menu.addItem(.separator())
-
-        let records = store.allRecords().reversed()
-        addSectionTitle("Recent Transcripts", to: menu)
-        addRecentTranscripts(Array(records.prefix(Self.recentTranscriptLimit)), to: menu)
-
-        if records.isEmpty {
-            let empty = NSMenuItem(
-                title: "Dictate with \(currentDictationShortcut().displayName) — transcripts appear here",
-                action: nil,
-                keyEquivalent: ""
-            )
-            empty.image = Self.symbol("text.bubble", accessibilityDescription: "No transcripts yet")
-            empty.isEnabled = false
-            menu.addItem(empty)
-        } else {
-            addHistoryActions(to: menu)
         }
 
         let cancelAvailable = canCancelDictation()
         let retryAvailable = canRetryFailedCapture()
         let discardAvailable = canDiscardFailedCapture()
+        menu.addItem(.separator())
+        let recording = isRecording()
+        let dictate = actionItem(
+            title: recording ? "Stop Dictation" : "Start Dictation",
+            action: #selector(toggleDictationAction)
+        )
+        dictate.image = Self.symbol(recording ? "stop.circle" : "record.circle", accessibilityDescription: dictate.title)
+        // While a transcription runs, only cancelling is possible.
+        dictate.isEnabled = recording || !cancelAvailable
+        menu.addItem(dictate)
         if cancelAvailable || retryAvailable || discardAvailable {
-            menu.addItem(.separator())
-            addSectionTitle("Current Session", to: menu)
-
             if cancelAvailable {
                 let cancel = actionItem(
-                    title: isRecording() ? "Cancel Recording" : "Cancel Transcription",
-                    action: #selector(cancelDictationAction),
-                    symbol: "xmark.circle"
+                    title: recording ? "Cancel Recording" : "Cancel Transcription",
+                    action: #selector(cancelDictationAction)
                 )
                 cancel.keyEquivalent = "\u{1b}"
                 cancel.keyEquivalentModifierMask = []
                 menu.addItem(cancel)
             }
-
             if retryAvailable {
-                menu.addItem(
-                    actionItem(
-                        title: "Retry Failed Capture",
-                        action: #selector(retryLastFailedCaptureAction),
-                        symbol: "arrow.clockwise.circle"
-                    )
-                )
+                menu.addItem(actionItem(title: "Retry Failed Capture", action: #selector(retryLastFailedCaptureAction)))
             }
-
             if discardAvailable {
-                menu.addItem(
-                    actionItem(
-                        title: "Discard Failed Capture",
-                        action: #selector(discardFailedCaptureAction),
-                        symbol: "trash"
-                    )
-                )
+                menu.addItem(actionItem(title: "Discard Failed Capture", action: #selector(discardFailedCaptureAction)))
             }
+        }
+
+        menu.addItem(.separator())
+        let records = Array(store.allRecords().reversed().prefix(Self.recentTranscriptLimit))
+        if records.isEmpty {
+            let empty = NSMenuItem(title: "No transcripts yet", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+        } else {
+            addSectionHeader("Recent", to: menu)
+            addRecentTranscripts(records, to: menu)
+            addHistoryActions(to: menu)
         }
 
         if let meetingController, MeetingPreferences.isEnabled() {
             menu.addItem(.separator())
-            addSectionTitle("Meetings", to: menu)
+            addSectionHeader("Meetings", to: menu)
             if let recording = meetingController.recording {
                 let elapsed = MeetingFormat.clock(Date().timeIntervalSince(recording.startedAt))
-                menu.addItem(actionItem(title: "Stop Recording Meeting · \(elapsed)", action: #selector(stopMeetingAction), symbol: "stop.circle"))
+                menu.addItem(actionItem(title: "Stop Recording · \(elapsed)", action: #selector(stopMeetingAction)))
             } else {
-                let start = actionItem(title: "Record Meeting", action: #selector(startMeetingAction), symbol: "record.circle")
+                let start = actionItem(title: "Record Meeting", action: #selector(startMeetingAction))
                 start.isEnabled = !meetingController.isFinishing
                 menu.addItem(start)
             }
-            menu.addItem(actionItem(title: "Show Meeting Transcript…", action: #selector(showMeetingTranscriptAction), symbol: "text.bubble"))
-            menu.addItem(actionItem(title: "All Meetings…", action: #selector(showMeetingsAction), symbol: "person.2"))
+            menu.addItem(actionItem(title: "Live Transcript…", action: #selector(showMeetingTranscriptAction)))
+            menu.addItem(actionItem(title: "All Meetings…", action: #selector(showMeetingsAction)))
         }
 
         menu.addItem(.separator())
-        if let isMarkupEnabled {
-            if isMarkupEnabled() {
-                let hint = NSMenuItem(title: "While dictating, hold ⇧ and move the pointer to mark up the screen", action: nil, keyEquivalent: "")
-                hint.isEnabled = false
-                hint.image = Self.symbol("scribble", accessibilityDescription: "Markup")
-                menu.addItem(hint)
-            } else {
-                menu.addItem(actionItem(title: "Enable Draw While Dictating…", action: #selector(enableMarkupAction), symbol: "scribble"))
-            }
+        addPickers(to: menu)
+
+        menu.addItem(.separator())
+        if let isMarkupEnabled, !isMarkupEnabled() {
+            menu.addItem(actionItem(title: "Enable Draw While Dictating…", action: #selector(enableMarkupAction)))
         }
-        let settings = actionItem(title: "Settings…", action: #selector(showSettings), symbol: "gearshape")
+        let settings = actionItem(title: "Settings…", action: #selector(showSettings))
         settings.keyEquivalent = ","
         settings.keyEquivalentModifierMask = [.command]
         menu.addItem(settings)
         if openSetupGuide != nil {
-            menu.addItem(actionItem(title: "Setup Guide…", action: #selector(showSetupGuide), symbol: "sparkles"))
+            menu.addItem(actionItem(title: "Setup Guide…", action: #selector(showSetupGuide)))
         }
         if softwareUpdater?.isAvailable == true {
-            menu.addItem(actionItem(title: "Check for Updates…", action: #selector(checkForUpdatesAction), symbol: "arrow.down.circle"))
+            menu.addItem(actionItem(title: "Check for Updates…", action: #selector(checkForUpdatesAction)))
         }
-        let quit = NSMenuItem(
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(
             title: "Quit Speakeasy",
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
-        )
-        quit.image = Self.symbol("xmark.square", accessibilityDescription: "Quit Speakeasy")
-        menu.addItem(quit)
+        ))
     }
 
     // MARK: - Menu construction
 
     private func addHeader(to menu: NSMenu) {
         let item = NSMenuItem(title: "Speakeasy", action: nil, keyEquivalent: "")
-        item.view = MenuHeaderView(
+        let header = MenuHeaderView(
+            width: Self.menuWidth,
             activity: currentActivity(),
             shortcut: currentDictationShortcut()
         )
+        item.view = header
+        headerView = header
+        levelSampler = LiveLevelSampler()
         menu.addItem(item)
     }
 
-    private func makeLevelItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "Input level", action: nil, keyEquivalent: "")
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: Self.menuWidth, height: 34))
-
-        let mic = NSImageView(frame: NSRect(x: 16, y: 9, width: 16, height: 16))
-        mic.image = Self.symbol("mic.fill", accessibilityDescription: "Microphone")
-        mic.contentTintColor = .secondaryLabelColor
-        container.addSubview(mic)
-
-        let meter = LevelMeterView(frame: NSRect(x: 40, y: 8, width: 250, height: 18))
-        meter.setAccessibilityLabel("Microphone input level")
-        container.addSubview(meter)
-
-        let status = NSTextField(labelWithString: "")
-        status.frame = NSRect(x: 296, y: 9, width: 70, height: 16)
-        status.alignment = .right
-        status.font = .systemFont(ofSize: 11, weight: .medium)
-        container.addSubview(status)
-
-        item.view = container
-        levelMeter = meter
-        levelStatus = status
-        levelSampler = LiveLevelSampler()
-        updateLevel()
-        return item
-    }
-
-    private func updateLevel() {
+    private func updateHeader() {
         let level = levelSampler.next(microphoneLevelSnapshot())
-        levelMeter?.isLive = levelSampler.isLive
-        levelMeter?.level = level
-        levelStatus?.stringValue = levelSampler.isLive ? "Live" : "Idle"
-        levelStatus?.textColor = levelSampler.isLive ? .systemGreen : .tertiaryLabelColor
-        levelStatus?.toolTip = levelSampler.isLive ? nil : "Waiting for microphone audio"
+        headerView?.update(activity: currentActivity(), level: level)
     }
 
+    /// Transcript rows are plain text; the newest carries ⇧⌘V, and holding
+    /// Option swaps it for the uncorrected paste.
     private func addRecentTranscripts(_ records: [TranscriptRecord], to menu: NSMenu) {
         for (index, record) in records.enumerated() {
             let item = NSMenuItem(
@@ -448,62 +442,86 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             )
             item.target = self
             item.representedObject = record.finalText
-            item.toolTip = "Paste transcript\n\n\(record.finalText)"
-            item.image = Self.symbol(
-                index == 0 ? "text.quote" : "clock",
-                accessibilityDescription: "Paste transcript"
-            )
+            item.toolTip = record.finalText
+            guard index == 0 else {
+                menu.addItem(item)
+                continue
+            }
+            item.keyEquivalent = "v"
+            item.keyEquivalentModifierMask = [.command, .shift]
             menu.addItem(item)
+            if undoLastCorrections != nil {
+                let raw = actionItem(title: "Paste Without Corrections", action: #selector(undoLastCorrectionsAction))
+                raw.keyEquivalent = "v"
+                raw.keyEquivalentModifierMask = [.command, .shift, .option]
+                raw.isAlternate = true
+                menu.addItem(raw)
+            }
         }
     }
 
     private func addHistoryActions(to menu: NSMenu) {
-        if canUndoLastPaste?() == true {
-            menu.addItem(actionItem(
-                title: "Undo Last Dictation",
-                action: #selector(undoLastPasteAction),
-                symbol: "arrow.uturn.backward"
-            ))
-        }
-
-        let pasteLast = actionItem(
-            title: "Paste Last Transcript",
-            action: #selector(pasteLastTranscriptAction),
-            symbol: "text.insert"
-        )
-        pasteLast.keyEquivalent = "v"
-        pasteLast.keyEquivalentModifierMask = [.command, .shift]
-        menu.addItem(pasteLast)
-
-        let copyLast = actionItem(
-            title: "Copy Last Transcript",
-            action: #selector(copyLastTranscriptAction),
-            symbol: "doc.on.doc"
-        )
+        let copyLast = actionItem(title: "Copy Last Transcript", action: #selector(copyLastTranscriptAction))
         copyLast.keyEquivalent = "c"
         copyLast.keyEquivalentModifierMask = [.command, .shift]
         menu.addItem(copyLast)
-
-        if undoLastCorrections != nil {
-            menu.addItem(actionItem(
-                title: "Paste Last Without Corrections",
-                action: #selector(undoLastCorrectionsAction),
-                symbol: "text.badge.minus"
-            ))
+        if canUndoLastPaste?() == true {
+            menu.addItem(actionItem(title: "Undo Last Dictation", action: #selector(undoLastPasteAction)))
         }
-
     }
 
-    private func addSectionTitle(_ title: String, to menu: NSMenu) {
+    private func addPickers(to menu: NSMenu) {
+        let enabled = canSelectInputDevice()
+
+        let microphones = NSMenu()
+        microphones.autoenablesItems = false
+        let selectedUID = selectedInputDeviceUID() ?? ""
+        let devices = [MicrophoneDevice(uid: "", name: "System Default")] + availableInputDevices()
+        for device in devices {
+            let item = actionItem(title: device.name, action: #selector(selectMicrophoneAction(_:)))
+            item.representedObject = device.uid
+            item.state = device.uid == selectedUID ? .on : .off
+            item.isEnabled = enabled
+            microphones.addItem(item)
+        }
+        menu.addItem(submenuItem(title: "Microphone", symbol: "mic", submenu: microphones))
+
+        let models = NSMenu()
+        models.autoenablesItems = false
+        let selectedKind = currentASRModelKind()
+        // Picking a model here never starts a download; Settings does that.
+        for kind in ASRModelKind.allCases where kind == selectedKind || isModelInstalled(kind) {
+            let item = actionItem(title: kind.settingsTitle, action: #selector(selectModelAction(_:)))
+            item.representedObject = kind
+            item.state = kind == selectedKind ? .on : .off
+            item.isEnabled = enabled
+            models.addItem(item)
+        }
+        models.addItem(.separator())
+        models.addItem(actionItem(title: "All Models…", action: #selector(showModelsAction)))
+        menu.addItem(submenuItem(title: "Speech Model", symbol: "waveform", submenu: models))
+    }
+
+    private func submenuItem(title: String, symbol: String, submenu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        menu.addItem(item)
+        item.image = Self.symbol(symbol, accessibilityDescription: title)
+        item.submenu = submenu
+        return item
     }
 
-    private func actionItem(title: String, action: Selector, symbol: String) -> NSMenuItem {
+    private func addSectionHeader(_ title: String, to menu: NSMenu) {
+        if #available(macOS 14.0, *) {
+            menu.addItem(.sectionHeader(title: title))
+        } else {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+    }
+
+    private func actionItem(title: String, action: Selector) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
-        item.image = Self.symbol(symbol, accessibilityDescription: title)
         return item
     }
 
@@ -553,6 +571,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func pasteLastTranscriptAction() {
         pasteLastTranscript()
+    }
+
+    @objc private func toggleDictationAction() {
+        toggleDictation()
+    }
+
+    @objc private func selectMicrophoneAction(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String, sender.state == .off else { return }
+        selectInputDevice(uid)
+    }
+
+    @objc private func selectModelAction(_ sender: NSMenuItem) {
+        guard let kind = sender.representedObject as? ASRModelKind else { return }
+        selectASRModel(kind)
+    }
+
+    @objc private func showModelsAction() {
+        presentSettings(page: .model)
     }
 
     @objc private func cancelDictationAction() {
@@ -631,10 +667,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                     fix: { [weak self] id, text in self?.fixTranscript?(id, text) ?? [] },
                     suggestions: { [weak self] in self?.correctionSuggestions?() ?? [] },
                     accept: { [weak self] suggestion in await self?.acceptCorrectionSuggestion?(suggestion) ?? false },
-                    dismiss: { [weak self] suggestion in self?.dismissCorrectionSuggestion?(suggestion) }
+                    dismiss: { [weak self] suggestion in self?.dismissCorrectionSuggestion?(suggestion) },
+                    list: loadCorrections
                 )
             )
             model.meetings = meetingController
+            if let isMarkupEnabled, let enableMarkup {
+                model.markup = SettingsMarkupActions(isEnabled: isMarkupEnabled, enable: enableMarkup)
+            }
             settingsController = SettingsWindowController(model: model, initialPage: page ?? .general)
         }
         settingsController?.present()
@@ -686,7 +726,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         levelTimer?.invalidate()
         // Timer callbacks arrive on the main run loop (including menu tracking mode).
         levelTimer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateLevel() }
+            MainActor.assumeIsolated { self?.updateHeader() }
         }
         if let levelTimer { RunLoop.main.add(levelTimer, forMode: .common) }
     }
@@ -694,8 +734,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func menuDidClose(_ menu: NSMenu) {
         levelTimer?.invalidate()
         levelTimer = nil
-        levelMeter = nil
-        levelStatus = nil
+        headerView = nil
     }
 
 
@@ -709,14 +748,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         return .ready
     }
 
+    /// One line that fits the menu, cut at a word boundary.
     private static func displayTitle(for text: String) -> String {
-        let collapsed = text
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "  ", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard collapsed.count > titleMaxLength else { return collapsed }
-        let idx = collapsed.index(collapsed.startIndex, offsetBy: titleMaxLength)
-        return String(collapsed[..<idx]) + "…"
+        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.menuFont(ofSize: 0)]
+        func width(_ string: String) -> CGFloat { (string as NSString).size(withAttributes: attributes).width }
+        guard width(collapsed) > titleMaxWidth else { return collapsed }
+        var words: [Substring] = []
+        for word in collapsed.split(separator: " ") {
+            let candidate = (words + [word]).joined(separator: " ") + "…"
+            if width(candidate) > titleMaxWidth { break }
+            words.append(word)
+        }
+        // A single overlong word still gets a character cut.
+        guard !words.isEmpty else {
+            var cut = collapsed
+            while !cut.isEmpty, width(cut + "…") > titleMaxWidth { cut.removeLast() }
+            return cut + "…"
+        }
+        return words.joined(separator: " ") + "…"
     }
 
     private static func symbol(_ name: String, accessibilityDescription: String) -> NSImage? {

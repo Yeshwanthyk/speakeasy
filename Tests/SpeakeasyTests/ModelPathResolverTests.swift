@@ -104,8 +104,24 @@ final class ModelPathResolverTests: XCTestCase {
         )
     }
 
+    func testTinyASRInstallsBesideTheOtherModels() throws {
+        XCTAssertEqual(try ASRModelKind(environmentValue: "tinyasr-en"), .tinyASR)
+        XCTAssertEqual(ASRModelKind.tinyASR.artifact.license, "Apache-2.0")
+        XCTAssertEqual(
+            ModelPathResolver.preferredInstallURL(
+                kind: .tinyASR,
+                appSupport: URL(fileURLWithPath: "/support"),
+                environment: [:]
+            ).path,
+            "/support/com.speakeasy.app/models/en-ru-uk.tzf.gz"
+        )
+    }
+
     func testProductionModelSetAndParakeet110MArtifactContract() {
-        XCTAssertEqual(ASRModelKind.allCases, [.parakeet110M, .parakeetUnified])
+        XCTAssertEqual(ASRModelKind.allCases, [.parakeet110M, .parakeetUnified, .cohereNano, .tinyASR])
+        for kind in ASRModelKind.allCases {
+            XCTAssertEqual(try ASRModelKind(environmentValue: kind.preferenceValue), kind)
+        }
 
         let artifact = ASRModelKind.parakeet110M.artifact
         XCTAssertEqual(artifact.repository, "handy-computer/parakeet-tdt_ctc-110m-gguf")

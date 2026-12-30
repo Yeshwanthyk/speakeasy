@@ -47,6 +47,8 @@ struct ASRModelArtifact: Equatable, Sendable {
 enum ASRModelKind: CaseIterable, Equatable, Sendable {
     case parakeet110M
     case parakeetUnified
+    case cohereNano
+    case tinyASR
 
     init(environmentValue: String?) throws {
         guard let value = environmentValue?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -60,6 +62,10 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
             self = .parakeet110M
         case "parakeet", "parakeet-unified", "parakeet-unified-en":
             self = .parakeetUnified
+        case "cohere", "cohere-transcribe-2.0-nano":
+            self = .cohereNano
+        case "tinyasr", "tinyasr-en":
+            self = .tinyASR
         default:
             throw ModelPathError.unsupportedModel(value)
         }
@@ -78,6 +84,10 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
             return "Parakeet TDT+CTC 110M Q8_0"
         case .parakeetUnified:
             return "Parakeet Unified EN 0.6B Q8_0"
+        case .tinyASR:
+            return "TinyASR EN INT4"
+        case .cohereNano:
+            return "Cohere Transcribe 2 Nano Q4_K_M"
         }
     }
 
@@ -87,6 +97,10 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
             return "parakeet-tdt-ctc-110m"
         case .parakeetUnified:
             return "parakeet-unified-en"
+        case .tinyASR:
+            return "tinyasr-en"
+        case .cohereNano:
+            return "cohere-transcribe-2.0-nano"
         }
     }
 
@@ -96,6 +110,10 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
             return "PARAKEET_110M_GGUF_PATH"
         case .parakeetUnified:
             return "PARAKEET_UNIFIED_GGUF_PATH"
+        case .tinyASR:
+            return "TINYASR_MODEL_PATH"
+        case .cohereNano:
+            return "COHERE_NANO_GGUF_PATH"
         }
     }
 
@@ -105,6 +123,10 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
             return "Parakeet110MGGUFPath"
         case .parakeetUnified:
             return "ParakeetUnifiedGGUFPath"
+        case .tinyASR:
+            return "TinyASRModelPath"
+        case .cohereNano:
+            return "CohereNanoGGUFPath"
         }
     }
 
@@ -128,16 +150,37 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
                 sha256: "4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795",
                 license: "CC-BY-4.0"
             )
+        case .cohereNano:
+            return ASRModelArtifact(
+                repository: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+                revision: "e964315c3683c5c767418452ccce0819f455ac11",
+                filename: "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+                expectedByteCount: 334_728_224,
+                sha256: "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+                license: "Apache-2.0"
+            )
+        case .tinyASR:
+            return ASRModelArtifact(
+                repository: "TelegramMessenger/TinyASR",
+                revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+                filename: "models/en-ru-uk.tzf.gz",
+                expectedByteCount: 33_400_935,
+                sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+                license: "Apache-2.0"
+            )
         }
     }
 
+    /// The name on disk, without any folder the repository keeps the file in.
+    var installedFilename: String {
+        URL(fileURLWithPath: artifact.filename).lastPathComponent
+    }
 }
 
 struct ASRModelConfiguration: Equatable, Sendable {
     let kind: ASRModelKind
     let url: URL
-    // Reserved for a future capability-aware run-options ABI. Current GGUF
-    // models use their own language detection/default behavior.
+    // Reserved: the engine is asked for English.
     let language: String?
     let artifactVerified: Bool
 
@@ -290,6 +333,16 @@ enum ModelPathResolver {
         )
     }
 
+    /// Whether a complete-looking model file is on disk. Compares only the
+    /// size, so it is fast enough for a menu; loading still checks the hash.
+    static func hasModelFile(kind: ASRModelKind) -> Bool {
+        guard let url = try? preferredInstallURL(kind: kind),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+            return false
+        }
+        return Int64(size) == kind.artifact.expectedByteCount
+    }
+
     static func isModelInstalled(
         kind: ASRModelKind,
         at url: URL,
@@ -437,7 +490,7 @@ enum ModelPathResolver {
         appSupport
             .appendingPathComponent(bundleIdentifier)
             .appendingPathComponent("models")
-            .appendingPathComponent(kind.artifact.filename)
+            .appendingPathComponent(kind.installedFilename)
     }
 
     private static func stringPreferences() -> [String: String] {

@@ -6,12 +6,10 @@ final class OnboardingModelTests: XCTestCase {
     private final class Grants {
         var microphone: PermissionState = .notDetermined
         var accessibility: PermissionState = .denied
-        var inputMonitoring: PermissionState = .denied
 
         func grantAll() {
             microphone = .granted
             accessibility = .granted
-            inputMonitoring = .granted
         }
     }
 
@@ -29,8 +27,7 @@ final class OnboardingModelTests: XCTestCase {
         actions.closePermissionGuide = closed
         let client = OnboardingPermissionClient(
             microphone: { grants.microphone },
-            accessibility: { grants.accessibility },
-            inputMonitoring: { grants.inputMonitoring }
+            accessibility: { grants.accessibility }
         )
         let model = OnboardingModel(actions: actions, initialModel: .parakeet110M,
                                     permissionClient: client, isLive: false)
@@ -47,12 +44,11 @@ final class OnboardingModelTests: XCTestCase {
         XCTAssertEqual(model.step, .permissions)
 
         grants.microphone = .granted
-        grants.accessibility = .granted
         model.refresh()
         model.advance()
-        XCTAssertEqual(model.step, .permissions, "Input Monitoring is still off")
+        XCTAssertEqual(model.step, .permissions, "Accessibility is still off")
 
-        grants.inputMonitoring = .granted
+        grants.accessibility = .granted
         model.refresh()
         model.advance()
         XCTAssertEqual(model.step, .tryIt)
@@ -91,18 +87,17 @@ final class OnboardingModelTests: XCTestCase {
 
     func testGuideClosesOnlyWhenItsOwnPermissionIsGranted() {
         let grants = Grants()
-        grants.microphone = .granted
-        grants.accessibility = .granted
         var closes = 0
         let model = makeModel(grants, closed: { closes += 1 })
         model.step = .permissions
 
-        model.request(.inputMonitoring)
+        model.request(.accessibility)
         let before = closes
+        grants.microphone = .granted
         model.refresh()
-        XCTAssertEqual(closes, before, "An unrelated grant must not close the Input Monitoring guide")
+        XCTAssertEqual(closes, before, "An unrelated grant must not close the Accessibility guide")
 
-        grants.inputMonitoring = .granted
+        grants.accessibility = .granted
         model.refresh()
         XCTAssertEqual(closes, before + 1)
     }

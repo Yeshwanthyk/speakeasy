@@ -20,9 +20,6 @@ protocol AudioCapturing {
     func selectedInputDeviceUID() -> String?
     func selectInputDevice(uid: String)
     func microphoneLevelSnapshot() -> MicrophoneLevelSnapshot
-    /// Buffered audio for live-preview re-transcription; implementations
-    /// without preview support return an empty buffer.
-    func livePreviewSamples() -> ContiguousArray<Float>
     func recordingSampleCount() -> Int
     func recordingSamples(in range: Range<Int>) -> ContiguousArray<Float>
 }
@@ -184,6 +181,8 @@ final class AppCoordinator: @unchecked Sendable {
     private var rewarmIsRunning = false
     private let rewarmQueue = DispatchQueue(label: "com.speakeasy.app.rewarm", qos: .userInteractive)
     private let failedCaptureReplayBuffer: FailedCaptureReplayBuffer
+    /// Opt-in archive of dictations dropped as no speech; nil in tests.
+    private let rejectedAudioStore: RejectedAudioStore?
     private let stateLock = UnfairLock()
     private let intentLock = UnfairLock()
     private var state: State = .idle
@@ -224,6 +223,8 @@ final class AppCoordinator: @unchecked Sendable {
     var onLivePreviewTextChange: ((String) -> Void)?
     private let recordingFeedback: RecordingFeedbackPresenting
     private var recordingFeedbackGeneration: UInt64 = 0
+    /// Tells the menu bar icon when recording starts and stops.
+    @MainActor var onRecordingChange: ((Bool) -> Void)?
     private var keyMonitor: DictationKeyMonitoring?
     /// Recording offsets of marks made during the active recording.
     /// Any mark turns the stop into a markup instead of a paste.
@@ -277,6 +278,7 @@ final class AppCoordinator: @unchecked Sendable {
         transcriptionQueue: DispatchQueue = DispatchQueue(label: "com.speakeasy.app.transcription", qos: .userInteractive),
         deliveryTargetProvider: DeliveryTargetProviding = SystemDeliveryTargetProvider(),
         failedCaptureReplayBuffer: FailedCaptureReplayBuffer = FailedCaptureReplayBuffer(),
+        rejectedAudioStore: RejectedAudioStore? = nil,
         nativeClock: @escaping @Sendable () -> UInt64 = { AppCoordinator.continuousNanoseconds() },
         rewarmThreshold: TimeInterval = 90
     ) {
@@ -302,6 +304,7 @@ final class AppCoordinator: @unchecked Sendable {
         self.shortcutSelectionStore = shortcutSelectionStore
         self.transcriptionTimeoutProvider = transcriptionTimeoutProvider
         self.failedCaptureReplayBuffer = failedCaptureReplayBuffer
+        self.rejectedAudioStore = rejectedAudioStore
         self.transcriptStore = transcriptStore
         self.diagnosticsStore = diagnosticsStore
         self.transcriptionQueue = transcriptionQueue
@@ -518,21 +521,43 @@ final class AppCoordinator: @unchecked Sendable {
     /// model, the hallucination filter, and the user's corrections. Runs on
     /// the caller's thread; the native session serializes it with dictation.
     func transcribeMeetingSegment(_ samples: ContiguousArray<Float>) -> String? {
-        guard samples.count >= Self.minActiveSamples, SpeechGate.analyze(samples).hasSpeech else { return nil }
+        guard Self.spanHasSpeech(samples) else { return nil }
         let (transcriber, postProcessor, runID) = stateLock.withLock { () -> (Transcriber, TranscriptPostProcessor, UInt64) in
             meetingRunSequence &+= 1
             return (self.transcriber, self.transcriptPostProcessor, Self.meetingRunIDFlag | meetingRunSequence)
         }
-        guard let raw = try? transcriber.transcribe(samples: samples, runID: runID) else { return nil }
+        let raw: String
+        do {
+            raw = try transcriber.transcribe(samples: samples, runID: runID)
+        } catch {
+            logger.error("Meeting segment transcription failed: \(String(describing: error))")
+            return nil
+        }
         stateLock.withLock { lastNativeInferenceAt = nativeClock() }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let verdict = hallucinationFilter.verdict(
-            for: trimmed,
+        return acceptedText(raw, samples: samples, postProcessor: postProcessor)
+    }
+
+    /// Length and speech-gate check shared by every span transcribed on its own.
+    private static func spanHasSpeech(_ samples: ContiguousArray<Float>) -> Bool {
+        samples.count >= minActiveSamples && SpeechGate.analyze(samples).hasSpeech
+    }
+
+    /// Runs one transcribed span through the same filter and corrections as
+    /// dictation. Nil when nothing survives.
+    private func acceptedText(
+        _ raw: String,
+        samples: ContiguousArray<Float>,
+        postProcessor: TranscriptPostProcessor
+    ) -> String? {
+        let decision = DictationTextDecision.evaluate(
+            raw,
+            filter: hallucinationFilter,
+            postProcessor: postProcessor,
             activeDurationSeconds: Double(samples.count) / Self.transcriptionSampleRate,
             activeRMS: Self.rms(of: samples)
         )
-        guard !trimmed.isEmpty, verdict == .accepted else { return nil }
-        return postProcessor.process(trimmed).finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard case .accepted(let processed) = decision else { return nil }
+        return processed.finalText
     }
 
     /// Applies a changed Bluetooth preference when no microphone is pinned.
@@ -778,7 +803,7 @@ final class AppCoordinator: @unchecked Sendable {
         let (model, transcriber) = try await Task.detached(priority: .userInitiated) {
             let kind = try ModelPathResolver.configuredASRModelKind()
             let model = try await ASRModelInstaller().resolveOrInstall(kind: kind)
-            let transcriber = try TranscribeCppTranscriber(model: model)
+            let transcriber = try BloodTranscriber(model: model)
             return (model, transcriber)
         }.value
 
@@ -816,7 +841,7 @@ final class AppCoordinator: @unchecked Sendable {
             asrModelResolver: {
                 try await ASRModelInstaller().resolveOrInstall(kind: $0)
             },
-            transcriberFactory: { try TranscribeCppTranscriber(model: $0) },
+            transcriberFactory: { try BloodTranscriber(model: $0) },
             modelSelectionStore: { ModelPathResolver.persistSelectedModelKind($0) },
             inputDeviceSelectionStore: { MicrophoneSelectionStore.persist(uid: $0) },
             dictationShortcut: dictationShortcut,
@@ -828,7 +853,8 @@ final class AppCoordinator: @unchecked Sendable {
             e2eTraceStore: Self.defaultE2ETraceStore(),
             transcriptPostProcessor: postProcessor,
             livePreviewController: LivePreviewController(),
-            transcriptCorrectionStore: correctionStore
+            transcriptCorrectionStore: correctionStore,
+            rejectedAudioStore: RejectedAudioStore(directory: RejectedAudioStore.defaultDirectory())
         )
         recordingFeedback.configure(
             invocationMode: { [weak self] in self?.selectedInvocationMode() ?? .toggle }
@@ -1042,9 +1068,8 @@ final class AppCoordinator: @unchecked Sendable {
             }
 
         case .stop(let token, let runID, let trace, let target):
-            // transcribe.cpp's cancel token is checked by its abort callback.
-            // If the native backend cannot abort immediately, the final run
-            // still waits for the session; queued final cancels are retained.
+            // The engine does not stop mid-run: the final run waits for one
+            // already in the engine, and a rewarm still queued is refused.
             if let rewarm = stateLock.withLock({ rewarmIsRunning ? rewarmRunID : nil }) {
                 stateLock.withLock { transcriber }.cancel(runID: rewarm)
             }
@@ -1191,7 +1216,7 @@ final class AppCoordinator: @unchecked Sendable {
         var failedSegmentCount = 0
         for range in MarkupTranscriptCutter.ranges(cuts: cuts, samples: samples) {
             let segment = ContiguousArray(samples[range])
-            guard segment.count >= Self.minActiveSamples, SpeechGate.analyze(segment).hasSpeech else {
+            guard Self.spanHasSpeech(segment) else {
                 segments.append("")
                 continue
             }
@@ -1204,17 +1229,7 @@ final class AppCoordinator: @unchecked Sendable {
                     isCancelled: { [weak self] in self?.stateLock.withLock { self?.isShuttingDown ?? true } ?? true }
                 )
                 stateLock.withLock { lastNativeInferenceAt = nativeClock() }
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                let verdict = hallucinationFilter.verdict(
-                    for: trimmed,
-                    activeDurationSeconds: Double(segment.count) / Self.transcriptionSampleRate,
-                    activeRMS: Self.rms(of: segment)
-                )
-                if trimmed.isEmpty || verdict != .accepted {
-                    segments.append("")
-                } else {
-                    segments.append(postProcessor.process(trimmed).finalText.trimmingCharacters(in: .whitespacesAndNewlines))
-                }
+                segments.append(acceptedText(raw, samples: segment, postProcessor: postProcessor) ?? "")
             } catch {
                 logger.error("Markup segment transcription failed: \(String(describing: error))")
                 failedSegmentCount += 1
@@ -1444,6 +1459,13 @@ final class AppCoordinator: @unchecked Sendable {
         guard activeSampleCount >= Self.minActiveSamples else {
             // Accidental taps are discarded silently; the outcome is still traced.
             noteAttempt(.tooShort)
+            rejectedAudioStore?.keep(
+                samples: samples,
+                prependedSampleCount: captureResult.prependedSampleCount,
+                reason: .tooShort,
+                activeRMS: rms,
+                gate: speech
+            )
             logger.debug("Recording too short: \(activeSampleCount) active samples < \(Self.minActiveSamples) minimum")
             if case .eligible = finishTranscription(token: token) {
                 recordTerminal(trace: trace, outcome: .noSpeech)
@@ -1457,6 +1479,13 @@ final class AppCoordinator: @unchecked Sendable {
             )
             feedback.notify(event: .status("No speech detected"))
             noteAttempt(.rejectedSpeech(rms: rms))
+            rejectedAudioStore?.keep(
+                samples: samples,
+                prependedSampleCount: captureResult.prependedSampleCount,
+                reason: .speechGate,
+                activeRMS: rms,
+                gate: speech
+            )
             if case .eligible = finishTranscription(token: token) {
                 recordTerminal(trace: trace, outcome: .noSpeech)
             }
@@ -1585,6 +1614,12 @@ final class AppCoordinator: @unchecked Sendable {
                     switch decision {
                     case .success(let textDecision):
                         self.failedCaptureReplayBuffer.clear()
+                        self.keepRejectedTranscript(
+                            textDecision,
+                            samples: samples,
+                            activeSampleCount: activeSampleCount,
+                            rms: rms
+                        )
                         self.handleTranscriptionResult(
                             textDecision,
                             trace: settledTrace,
@@ -1605,6 +1640,34 @@ final class AppCoordinator: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    /// Archives the audio behind an empty or filtered transcript when the
+    /// user opted in. The gate already passed, so no gate stats are attached.
+    private func keepRejectedTranscript(
+        _ decision: DictationTextDecision,
+        samples: ContiguousArray<Float>,
+        activeSampleCount: Int,
+        rms: Float
+    ) {
+        let reason: RejectedAudioReason
+        let filterReason: HallucinationFilterReason?
+        switch decision {
+        case .empty:
+            (reason, filterReason) = (.emptyTranscript, nil)
+        case .hallucination(let rejection):
+            (reason, filterReason) = (.hallucination, rejection)
+        case .accepted:
+            return
+        }
+        rejectedAudioStore?.keep(
+            samples: samples,
+            prependedSampleCount: max(0, samples.count - activeSampleCount),
+            reason: reason,
+            filterReason: filterReason,
+            activeRMS: rms,
+            gate: nil
+        )
     }
 
     @MainActor
@@ -1632,6 +1695,7 @@ final class AppCoordinator: @unchecked Sendable {
             settledTranscript = transcript
         }
         trace.stageChanges = settledTranscript.stageChanges
+        trace.firedCorrectionIDs = settledTranscript.firedCorrectionIDs
 
         guard let transcriptStore else {
             deliverTranscript(
@@ -1699,6 +1763,9 @@ final class AppCoordinator: @unchecked Sendable {
         var trace = trace
         trace.markPasteRequested()
         let outcome = paster.paste(text, target: target)
+        if case .external(let application) = target {
+            trace.deliveryBundleID = application.bundleIdentifier
+        }
         stateLock.withLock {
             if outcome == .eventsPosted, case .external(let application) = target {
                 pasteUndoWindow.record(target: application, at: ProcessInfo.processInfo.systemUptime)
@@ -1955,6 +2022,7 @@ final class AppCoordinator: @unchecked Sendable {
             }
             guard isCurrent else { return }
 
+            onRecordingChange?(transition == .recording)
             switch transition {
             case .recording:
                 recordingFeedback.showRecording()
@@ -2119,12 +2187,10 @@ final class AppCoordinator: @unchecked Sendable {
         if changedWindow {
             controller.rebaseAudioCursor()
         }
-        let samples: ContiguousArray<Float>
-        if recordingCount > 0 {
-            samples = audioCapture.recordingSamples(in: max(committedEnd, recordingCount - 240_000)..<recordingCount)
-        } else {
-            samples = audioCapture.livePreviewSamples()
-        }
+        // After endRecording transfers the buffer the count can drop below
+        // committedEnd; clamp so the range never inverts.
+        let previewStart = min(max(committedEnd, recordingCount - 240_000), recordingCount)
+        let samples = audioCapture.recordingSamples(in: previewStart..<recordingCount)
         guard !stateLock.withLock({ segmentCommit?.hasWork ?? false }) else { return }
         let prefix = stateLock.withLock { segmentCommit?.committedText ?? "" }
         guard controller.shouldTranscribe(nowMs: nowMs, bufferedSampleCount: samples.count) else {

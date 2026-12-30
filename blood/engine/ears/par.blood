@@ -1,0 +1,21 @@
+//! Splitting a step over threads: blocks of rows, each written by one thread. The size of the
+//! blocks never changes a result, only who computes what.
+namespace ears.par
+
+/// Below this many multiply-adds a step stays on its thread: waking the others would cost more.
+const MIN_WORK: u64 = 1 << 20
+
+/// The pool of threads, of which `n` at most work at once.
+pub layer Few(n: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { n }
+    ..
+}
+
+/// How many of `m` rows go into one block, when the whole step takes `work` multiply-adds: about
+/// four blocks a thread, or a single one when the step is small.
+pub fn block(m: u64, work: u64) -> u64 needs { std.tasks.Tasks } {
+    let w = std.tasks.Tasks.width()
+    if w <= 1 || work < MIN_WORK || m < 2 { return if m > 0 { m } else { 1 } }
+    let b = (m + 4 * w - 1) / (4 * w)
+    if m >= 16 { (b + 3) / 4 * 4 } else { b }
+}

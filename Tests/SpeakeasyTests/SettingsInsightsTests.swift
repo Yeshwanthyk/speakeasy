@@ -15,7 +15,7 @@ final class SettingsInsightsTests: XCTestCase {
         return stats
     }
 
-    func testDaysCoverFourteenDaysEndingTodayWithStreak() throws {
+    func testDaysCoverFourteenDaysEndingToday() throws {
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 28, hour: 10)))
         let document = DiagnosticsDocument(dailyBuckets: [
             DailyStats(day: "2026-09-26", aggregate: stats(words: 40, attempts: 2)),
@@ -28,30 +28,38 @@ final class SettingsInsightsTests: XCTestCase {
         XCTAssertEqual(insights.days.last?.id, "2026-09-28")
         XCTAssertEqual(insights.days.last?.isToday, true)
         XCTAssertEqual(insights.days.first?.id, "2026-09-15")
-        XCTAssertEqual(insights.chartWordsTotal, 140)
-        XCTAssertEqual(insights.bestDay?.id, "2026-09-27")
-        XCTAssertEqual(insights.streakDays, 3)
+        XCTAssertEqual(insights.days.map(\.dictations).reduce(0, +), 6, "the Sep 1 bucket is outside the window")
     }
 
-    func testStreakCountsFromYesterdayWhenTodayIsEmpty() throws {
-        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 9, day: 28)))
-        let document = DiagnosticsDocument(dailyBuckets: [
-            DailyStats(day: "2026-09-27", aggregate: stats(words: 5, attempts: 1))
+    func testFixedWordsNameHitsByWrittenFormAndDropDeletedCorrections() {
+        let debug = TranscriptCorrection(heard: "deepug", written: "debug")
+        let debugAgain = TranscriptCorrection(heard: "de bug", written: "debug")
+        let hillclimb = TranscriptCorrection(heard: "health climb", written: "hillclimb")
+        let document = DiagnosticsDocument(correctionHits: [
+            debug.id.uuidString: 3,
+            debugAgain.id.uuidString: 2,
+            hillclimb.id.uuidString: 4,
+            UUID().uuidString: 50
         ])
-        XCTAssertEqual(SettingsInsights.make(document: document, now: now, calendar: calendar).streakDays, 1)
+        let insights = SettingsInsights.make(
+            document: document,
+            now: Date(),
+            corrections: [debug, debugAgain, hillclimb]
+        )
+        XCTAssertEqual(insights.fixedWords, [
+            SettingsInsights.Tally(id: "debug", count: 5),
+            SettingsInsights.Tally(id: "hillclimb", count: 4)
+        ])
     }
 
-    func testLatencyHistogramAndOutcomes() {
-        let histogram = SettingsInsights.latencyHistogram([100, 450, 700, 1_500, 3_000, 9_000, 200])
-        XCTAssertEqual(histogram.map(\.count), [2, 1, 1, 1, 1, 1])
-
-        var lifetime = AggregateStats()
-        lifetime.outcomes.eventsPosted = 7
-        lifetime.outcomes.timedOut = 1
-        lifetime.outcomes.transcriptionFailed = 2
-        let insights = SettingsInsights.make(document: DiagnosticsDocument(lifetime: lifetime), now: Date())
-        XCTAssertEqual(insights.outcomes.map(\.id), ["Pasted", "Failed"])
-        XCTAssertEqual(insights.outcomes.map(\.count), [7, 3])
+    func testAppsRankByCountAndFoldTheTailIntoOther() {
+        let document = DiagnosticsDocument(deliveryApps: [
+            "com.a": 50, "com.b": 30, "com.c": 10, "com.d": 5, "com.e": 3, "com.f": 2
+        ])
+        let insights = SettingsInsights.make(document: document, now: Date(), appName: { $0.uppercased() })
+        XCTAssertEqual(insights.apps.map(\.id), ["COM.A", "COM.B", "COM.C", "Other"])
+        XCTAssertEqual(insights.apps.map(\.count), [50, 30, 10, 10])
+        XCTAssertEqual(insights.appTotal, 100)
     }
 
     func testLevelSamplerIgnoresStaleSnapshots() {

@@ -44,6 +44,8 @@ struct SettingsCorrectionActions {
     var suggestions: () -> [LearnedSubstitution]
     var accept: (LearnedSubstitution) async -> Bool
     var dismiss: (LearnedSubstitution) -> Void
+    /// The user's current corrections, to name dictionary hits on the Advanced page.
+    var list: @MainActor () -> [TranscriptCorrection] = { [] }
 
     static let none = SettingsCorrectionActions(
         fix: { _, _ in [] },
@@ -51,6 +53,12 @@ struct SettingsCorrectionActions {
         accept: { _ in false },
         dismiss: { _ in }
     )
+}
+
+/// Draw-while-dictating state and the action that asks for Screen Recording.
+struct SettingsMarkupActions {
+    let isEnabled: () -> Bool
+    let enable: () -> Void
 }
 
 @MainActor
@@ -94,8 +102,14 @@ final class SettingsModel: ObservableObject {
             refreshMicrophoneRoute()
         }
     }
+    @Published var keepsRejectedAudio = RejectedAudioPreference.isEnabled() {
+        didSet { UserDefaults.standard.set(keepsRejectedAudio, forKey: RejectedAudioPreference.key) }
+    }
     @Published private(set) var summary: ProductivitySummary = DiagnosticsFormatter.summary(document: DiagnosticsDocument(), today: "")
     @Published private(set) var insights: SettingsInsights = .empty
+    @Published var typingWordsPerMinute = TypingSpeedPreference.wordsPerMinute() {
+        didSet { UserDefaults.standard.set(typingWordsPerMinute, forKey: TypingSpeedPreference.key) }
+    }
 
     private let store: TranscriptStore
     private let diagnosticsStore: DiagnosticsStore?
@@ -123,6 +137,11 @@ final class SettingsModel: ObservableObject {
     private let correctionActions: SettingsCorrectionActions
     /// Meeting recording and the meeting library; nil hides the page content.
     var meetings: MeetingController?
+    /// Draw while dictating; nil hides its card.
+    var markup: SettingsMarkupActions? {
+        didSet { refresh() }
+    }
+    @Published private(set) var markupEnabled = false
 
     init(
         store: TranscriptStore,
@@ -192,11 +211,33 @@ final class SettingsModel: ObservableObject {
         if summary != metrics { summary = metrics }
         let suggestions = correctionActions.suggestions()
         if correctionSuggestions != suggestions { correctionSuggestions = suggestions }
-        let latestInsights = diagnosticsStore.map { SettingsInsights.make(document: $0.snapshot(), now: Date()) } ?? .empty
+        let drawing = markup?.isEnabled() ?? false
+        if markupEnabled != drawing { markupEnabled = drawing }
+        let latestInsights = diagnosticsStore.map {
+            SettingsInsights.make(
+                document: $0.snapshot(),
+                now: Date(),
+                corrections: correctionActions.list(),
+                appName: { self.appName(for: $0) }
+            )
+        } ?? .empty
         if insights != latestInsights { insights = latestInsights }
     }
 
     var deviceEnumerator: () -> [MicrophoneDevice] { availableDevices }
+
+    private var appNames: [String: String] = [:]
+
+    /// Finder display name for an installed app, else its bundle ID. Cached
+    /// because refresh runs often while Settings is open.
+    private func appName(for bundleID: String) -> String {
+        if let cached = appNames[bundleID] { return cached }
+        let name = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            .map { (FileManager.default.displayName(atPath: $0.path) as NSString).deletingPathExtension }
+            ?? bundleID
+        appNames[bundleID] = name
+        return name
+    }
 
     func updateDevices(_ latest: [MicrophoneDevice]) {
         guard isVisible else { return }
@@ -292,6 +333,18 @@ final class SettingsModel: ObservableObject {
         guard canChangeShortcut, shortcut != .defaultShortcut else { return }
         resetShortcut()
         refresh()
+    }
+
+    /// Opens the kept rejected-audio folder in Finder, creating it first.
+    func revealRejectedAudio() {
+        let directory = RejectedAudioStore.defaultDirectory()
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            NSSound.beep()
+            return
+        }
+        NSWorkspace.shared.open(directory)
     }
 
     func chooseDevice(_ uid: String) {

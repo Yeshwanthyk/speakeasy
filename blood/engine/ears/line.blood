@@ -1,0 +1,58 @@
+//! The parts of a recording, found while the first ones are already being written: the voice detector goes just as
+//! far as the next part needs, so that the graphics card starts at once.
+namespace ears.line
+
+const FRAME: u64 = 640
+/// How much more is looked through at a time, in steps of 32 ms for each processor: about 8 s.
+const STRETCH: u64 = 250
+
+/// What is looked for: a voice from `high` on, until `low`; `lead`: the most frames of silence kept before a part.
+@derive(Copy)
+pub struct Look { pub high: f32, pub low: f32, pub lead: u64 }
+
+pub struct Line {
+    found: ears.whole.Found,
+    look: Look,
+    /// The first frame of no part yet, and how many there are.
+    at: u64,
+    all: u64,
+    /// Where each part that was found starts and ends, in frames, and in samples with the silence before it.
+    pub cuts: Vec<(u64, u64)>,
+    pub parts: Vec<(u64, u64)>,
+}
+
+/// All of `x`, looked through as it goes.
+pub fn Line.new(x: [f32], look: Look) -> Line {
+    Line { found: ears.whole.Found.new(), look, at: 0, all: x.len() / FRAME, cuts: Vec.new(), parts: Vec.new() }
+}
+
+/// These parts and no other.
+pub fn Line.of(parts: [(u64, u64)]) -> Line {
+    Line { found: ears.whole.Found.new(), look: Look { high: 0.0, low: 0.0, lead: 0 }, at: 0, all: 0, cuts: Vec.new(), parts: parts.to_vec() }
+}
+
+/// The most samples a part can have, and about how many parts there will be.
+pub fn Line.sizes(l: Line) -> (u64, u64) {
+    let long = std.num.min(l.all, ears.whole.PIECE + l.look.lead) * FRAME
+    for p in l.parts { long = std.num.max(long, p.1 - p.0) }
+    (long, l.parts.len() + l.all / (ears.whole.PIECE * 3 / 4) + 1)
+}
+
+/// Finds one more part. `vad`: the voice detector, by itself in the list. False when there is none.
+pub fn Line.more(mut l: Line, vad: [ears.vad.Vad], x: [f32]) -> bool needs { std.tasks.Tasks } {
+    if vad.len() == 0 { return false }
+    loop {
+        while l.at < l.found.speech.len() && !l.found.speech[l.at] { l.at += 1 }
+        if l.at == l.all { return false }
+        if l.found.speech.len() >= std.num.min(l.at + ears.whole.PIECE, l.all) { break }
+        l.found.more(vad[0], l.look.high, l.look.low, x, STRETCH * std.num.max(std.tasks.Tasks.width(), 1))
+    }
+    let a = l.at
+    let b = ears.whole.cut(l.found.speech, a, l.all, 1)
+    let early = a
+    while early > 0 && a - early < l.look.lead && !l.found.speech[early - 1] { early -= 1 }
+    l.cuts.push((a, b))
+    l.parts.push((early * FRAME, b * FRAME))
+    l.at = b
+    true
+}

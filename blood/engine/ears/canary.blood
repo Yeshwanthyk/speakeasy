@@ -1,0 +1,87 @@
+//! Canary (NVIDIA), written from its published architecture: Parakeet's encoder, then a writer that
+//! is told the language and writes the words one piece after the other.
+namespace ears.canary
+
+/// The most pieces it writes for one hearing.
+const MOST: u64 = 448
+
+pub struct Canary {
+    ear: ears.fast.Ear,
+    embed: ears.gguf.Rows,
+    places: Vec<f32>,
+    norm: ears.fast.Norm,
+    writer: ears.writer.Writer,
+    out: ears.linear.Linear,
+    names: Vec<str>,
+    end: u64,
+}
+
+fn Canary.step(m: Canary, id: u64, at: u64, mut desk: ears.writer.Desk) -> Vec<f32> needs { std.tasks.Tasks } {
+    let d = m.ear.d
+    let x = m.embed.row(id)
+    ears.num.add(mut x, m.places[at * d..(at + 1) * d])
+    m.norm.run(mut x)
+    m.writer.step(mut desk, x)
+}
+
+/// The piece `name`, when there is one.
+fn Canary.find(m: Canary, name: str) -> Option<u64> {
+    for i in 0..m.names.len() { if m.names[i] == name { return .Some(i) } }
+    .None
+}
+
+/// Can it write this language ("fr")?
+pub fn Canary.knows(m: Canary, language: str) -> bool { m.find("<|$language|>") is .Some(_) }
+
+/// What is said in `x` (16 kHz, 30 s at most), in `language`: it cannot tell by itself. One it does not
+/// know is taken for English.
+pub fn Canary.hear(m: Canary, x: [f32], language: str) -> str needs { ears.card.Cards, std.tasks.Tasks } {
+    if x.len() < 1280 { return "" }
+    let (rows, t) = m.ear.hear(x)
+    let desk = m.writer.sit(rows, t)
+    let l = if m.knows(language) { language.clone() } else { "en" }
+    let y: Vec<f32> = []
+    let at: u64 = 0
+    // its form: the language spoken, the one to write, marks and capitals, numbers in letters, no times, one voice
+    for k in ["<|startofcontext|>", "<|startoftranscript|>", "<|emo:undefined|>", "<|$l|>", "<|$l|>", "<|pnc|>", "<|noitn|>", "<|notimestamp|>", "<|nodiarize|>"] {
+        if m.find(k) is .Some(id) {
+            y = m.step(id, at, mut desk)
+            at += 1
+        }
+    }
+    let said: Vec<u64> = []
+    let most = std.num.min(MOST, m.places.len() / m.ear.d - at)
+    while said.len() < most && !ears.writer.looping(said) {
+        let id = ears.fast.best_of(m.out.apply_one(y))
+        if id == m.end { break }
+        said.push(id)
+        y = m.step(id, at, mut desk)
+        at += 1
+    }
+    let out = ""
+    for id in ears.writer.unlooped(said) { if !m.names[id].starts_with("<") { out.push(m.names[id]) } }
+    std.text.show(out.replace("▁", " ").trim())
+}
+
+/// The model of the GGUF file whose bytes are `b`.
+pub fn Canary.load(g: ears.gguf.Gguf, b: [u8]) -> Canary needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let ear = ears.fast.Ear.load(g, b, "stt.canary.encoder")?
+    let d = g.setting("stt.canary.decoder.d_model", 32, 4096)?
+    if d != ear.d || g.word("stt.canary.tokenizer.prompt_format", "") != "canary2" || g.word("stt.canary.decoder.activation", "relu") != "relu" {
+        fail ears.tensors.Wrong { why: "model file: not a Canary known here" }
+    }
+    let all = g.setting("stt.canary.decoder.vocab_size", 100, 1 << 20)?
+    if g.pieces.len() < all { fail ears.tensors.shape() }
+    let places = g.setting("stt.canary.decoder.max_position", 16, 4096)?
+    let names = ears.writer.Names { own_norm: "norm1", own: "self_attn", cross_norm: "norm2", cross: "cross_attn", out: "o", norm: "norm3", up: "ffn.up", down: "ffn.down" }
+    Canary {
+        ear,
+        embed: g.rows(b, "dec.embed.token.weight", all, d)?,
+        places: g.vec(b, "dec.embed.pos_enc", places * d)?,
+        norm: ears.fast.Norm.load(g, b, "dec.embed.norm", d)?,
+        writer: ears.writer.Writer.load(g, b, "dec.layer", "stt.canary.decoder", "dec.norm", names, d, g.setting("stt.canary.decoder.d_ff", 32, 16384)?, true)?,
+        out: g.linear(b, "dec.head", all, d)?,
+        names: g.pieces.clone(),
+        end: g.setting("tokenizer.ggml.eos_token_id", 1, all - 1)?,
+    }
+}

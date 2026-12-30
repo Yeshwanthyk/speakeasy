@@ -1,0 +1,5 @@
+date	change	corpus	model	wer_before	wer_after	terms_before	terms_after	cost	decision
+2026-10-31	exact dictionary v1 (15 rules)	yesh-22	110m	9.22	5.76	62	82	+35us/dictation	keep (in-sample)
+2026-10-31	exact dictionary v1 (15 rules)	yesh-22	0.6b	7.20	3.75	79	97	+35us/dictation	keep (in-sample)
+2026-10-31	exact dictionary v1 (15 rules)	kokoro-80	110m	5.17	0.95	74	96	+35us/dictation	keep
+2026-10-31	exact dictionary v1 (15 rules)	kokoro-80	0.6b	2.70	0.80	86	95	+35us/dictation	keep

@@ -27,18 +27,27 @@ enum SpeakeasyBrand {
     }
 
     /// Template status-bar glyph: the four-band fold without the tile.
-    static let statusBarImage: NSImage = {
+    static let statusBarImage = statusBarGlyph(color: .black, isTemplate: true, description: "Speakeasy")
+
+    /// The same glyph in red, shown while the microphone records.
+    static let statusBarRecordingImage = statusBarGlyph(
+        color: .systemRed,
+        isTemplate: false,
+        description: "Speakeasy, recording"
+    )
+
+    private static func statusBarGlyph(color: NSColor, isTemplate: Bool, description: String) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             let scale = rect.width / 1024
-            NSColor.black.setStroke()
+            color.setStroke()
             // Bands shifted up to centre the fold within the glyph box.
             foldPath(bands: [200, 400, 600, 800], depth: 110, scale: scale, lineWidth: 96, inset: 60).stroke()
             return true
         }
-        image.isTemplate = true
-        image.accessibilityDescription = "Speakeasy"
+        image.isTemplate = isTemplate
+        image.accessibilityDescription = description
         return image
-    }()
+    }
 
     private static func foldPath(
         bands: [CGFloat],
@@ -86,53 +95,5 @@ struct LiveLevelSampler {
         lastSequence = snapshot.sequence
         isLive = staleTicks < Self.idleAfterTicks
         return normalizer.normalizedLevel(forRMS: isLive ? snapshot.normalizedLevel : 0)
-    }
-}
-
-/// Segmented, colour-graded input meter used in the status menu.
-final class LevelMeterView: NSView {
-    var level: Float = 0 {
-        didSet { if oldValue != level { needsDisplay = true } }
-    }
-    var isLive = false {
-        didSet { if oldValue != isLive { needsDisplay = true } }
-    }
-
-    private let segmentCount = 32
-
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let gap: CGFloat = 2
-        let width = (bounds.width - gap * CGFloat(segmentCount - 1)) / CGFloat(segmentCount)
-        let lit = Int((CGFloat(level) * CGFloat(segmentCount)).rounded(.up))
-        for index in 0..<segmentCount {
-            let fraction = CGFloat(index) / CGFloat(segmentCount - 1)
-            // Bars rise toward the centre so the idle meter still reads as a waveform.
-            let envelope = 0.45 + 0.55 * sin(fraction * .pi)
-            let height = max(bounds.height * envelope, 3)
-            let rect = NSRect(
-                x: CGFloat(index) * (width + gap),
-                y: (bounds.height - height) / 2,
-                width: width,
-                height: height
-            )
-            let color: NSColor
-            if isLive && index < lit {
-                color = Self.color(at: fraction)
-            } else {
-                color = NSColor.tertiaryLabelColor.withAlphaComponent(0.35)
-            }
-            color.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2).fill()
-        }
-    }
-
-    static func color(at fraction: CGFloat) -> NSColor {
-        switch fraction {
-        case ..<0.6: return .systemGreen
-        case ..<0.82: return .systemYellow
-        default: return .systemOrange
-        }
     }
 }

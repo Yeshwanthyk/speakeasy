@@ -1,0 +1,110 @@
+//! Every way of multiplying, against the plain loops that define it.
+namespace ears.linear_test
+
+/// The next number of a small random series, in -1..1.
+@overflow(wrap)
+fn next(mut seed: u32) -> f32 {
+    seed = seed * 1664525 + 1013904223
+    (seed >> 8).to_f32() / 8388608.0 - 1.0
+}
+
+fn some(mut seed: u32, n: u64, by: f32) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>(n)
+    for _ in 0..n { v.push(next(mut seed) * by) }
+    v
+}
+
+fn plain_int(x: [f32], m: u64, k: u64, group: u64, codes: [i32], scales: [f32], n: u64, bias: [f32]) -> Vec<f32> {
+    let out = Vec.filled<f32>(m * n, 0.0)
+    for r in 0..m {
+        for j in 0..n {
+            let f: f32 = 0.0
+            for c in 0..k / group {
+                let most: f32 = 0.0
+                for p in 0..group { most = most.max(x[r * k + c * group + p].abs()) }
+                let inv = if most > 0.0 { 127.0 / most } else { 0.0 }
+                let d: i32 = 0
+                for p in 0..group {
+                    let v = x[r * k + c * group + p] * inv
+                    let q = if v < 0.0 { (v - 0.5).trunc() } else { (v + 0.5).trunc() }
+                    d += q.to_i32() * codes[j * k + c * group + p]
+                }
+                f = std.f32.fma(d.to_f32(), most / 127.0 * scales[j * (k / group) + c], f)
+            }
+            out[r * n + j] = f + if bias.len() > 0 { bias[j] } else { 0.0 }
+        }
+    }
+    out
+}
+
+fn same(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if std.f32.to_bits(a[i]) != std.f32.to_bits(b[i]) { return false } }
+    true
+}
+
+test "integer weights give what the plain loops give" {
+    let seed: u32 = 7
+    for small in [true, false] {
+        for g in [16u64, 24, 32, 64, 72, 128, 384] {
+            if small && g == 24 { continue }
+            for (m, n) in [(1u64, 21u64), (2, 21), (3, 21), (4, 21), (37, 21), (1, 70), (6, 128), (33, 85)] {
+                let k = g * 2
+                let top: f32 = if small { 7.99 } else { 127.9 }
+                let codes = Vec.new<i32>()
+                for _ in 0..n * k { codes.push((next(mut seed) * top).to_i32()) }
+                let scales = some(mut seed, n * 2, 0.01)
+                let bias = some(mut seed, n, 1.0)
+                let x = some(mut seed, m * k, 3.0)
+                let w = ears.linear.Quant.new(n, k, g, small, { j: u64, p: u64 => codes[j * k + p] }, { j: u64, c: u64 => scales[j * 2 + c] })
+                let l = ears.linear.Linear { w: .Int(w), b: bias.clone() }
+                assert same(l.here(x, m), plain_int(x, m, k, g, codes, scales, n, bias))
+            }
+        }
+    }
+}
+
+test "float weights add up in order, whatever the block" {
+    let seed: u32 = 3
+    let (n, k, m) = (35u64, 19u64, 9u64)
+    let w = some(mut seed, n * k, 1.0)
+    let x = some(mut seed, m * k, 1.0)
+    let b = some(mut seed, n, 1.0)
+    let want = Vec.new<f32>()
+    for r in 0..m {
+        for j in 0..n {
+            let s = b[j]
+            for p in 0..k { s = std.f32.fma(x[r * k + p], w[j * k + p], s) }
+            want.push(s)
+        }
+    }
+    let l = ears.linear.Linear { w: .F32(ears.linear.Packed.from_rows(w, n, k)), b: b.clone() }
+    assert same(l.here(x, m), want)
+    provide { std.tasks.PoolTasks, ears.par.Few(4) } { assert same(l.apply(x, m), want) }
+}
+
+test "byte weights: the scale goes on the sum for up to 8 rows, on the weights for more" {
+    let seed: u32 = 5
+    for n in [21u64, 64, 100] {
+        for m in [1u64, 2, 4, 7, 8, 9, 40] {
+            let k: u64 = 24
+            let codes = Vec.new<i32>()
+            for _ in 0..n * k { codes.push((next(mut seed) * 127.9).to_i32()) }
+            let scales = some(mut seed, n, 0.01)
+            let bias = some(mut seed, n, 1.0)
+            let x = some(mut seed, m * k, 3.0)
+            let want = Vec.new<f32>()
+            for r in 0..m {
+                for j in 0..n {
+                    let s: f32 = if m > 8 { bias[j] } else { 0.0 }
+                    for p in 0..k { s = std.f32.fma(x[r * k + p], if m > 8 { codes[j * k + p].to_f32() * scales[j] } else { codes[j * k + p].to_f32() }, s) }
+                    want.push(if m > 8 { s } else { bias[j] + s * scales[j] })
+                }
+            }
+            let w = ears.linear.QuantF.new(n, k, { j: u64, p: u64 => codes[j * k + p] }, { j: u64 => scales[j] })
+            let l = ears.linear.Linear { w: .Byte(w), b: bias.clone() }
+            assert same(l.here(x, m), want)
+            provide { std.tasks.PoolTasks, ears.par.Few(4) } { assert same(l.apply(x, m), want) }
+        }
+    }
+}

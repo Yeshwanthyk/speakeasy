@@ -132,22 +132,6 @@ struct HallucinationFilter {
         return .accepted
     }
 
-    func rejectionReason(
-        for text: String,
-        activeDurationSeconds: TimeInterval? = nil,
-        activeRMS: Float? = nil
-    ) -> HallucinationFilterReason? {
-        verdict(
-            for: text,
-            activeDurationSeconds: activeDurationSeconds,
-            activeRMS: activeRMS
-        ).rejectionReason
-    }
-
-    func isLikelyHallucination(_ text: String) -> Bool {
-        verdict(for: text).isRejected
-    }
-
     private static func maximumCount(
         minimum: Int,
         perSecond: Double,

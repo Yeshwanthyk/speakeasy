@@ -1,0 +1,66 @@
+//! The C interface of the library. An engine is one open model; the caller sees to it that only one thread
+//! at a time uses it.
+namespace speakeasy.capi
+
+/// How many threads work at once: more than the fast processors only makes them wait for the slow ones.
+const THREADS: u64 = 8
+
+struct Engine { model: ears.any.Model, text: str }
+
+/// Opens the model in the file `path`; `vad` is the voice detector (the bytes of Silero's ONNX file).
+/// 0: it cannot be; why is then in `wrong`, ended by a 0.
+@export("speakeasy_open") pub fn open(path: [u8], vad: [u8], mut wrong: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, ears.par.Few(THREADS), ears.card.Metal, ears.card.Cards.Mac } {
+        let m = opened(path, vad) catch { e => {
+            let why = std.bytes.of_str(e.why)
+            for i in 0..std.num.min(why.len(), wrong.len() - std.num.min(wrong.len(), 1)) { wrong[i] = why[i] }
+            return 0
+        } }
+        std.hot.try_box_new_shared(Engine { model: m, text: "" }) catch { _ => {
+            // no room for it: the caller made `wrong` all zeros
+            let why = std.bytes.of_str("out of memory")
+            for i in 0..std.num.min(why.len(), wrong.len() - std.num.min(wrong.len(), 1)) { wrong[i] = why[i] }
+            0
+        } }
+    }
+}
+
+fn opened(path: [u8], vad: [u8]) -> ears.any.Model needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let name = std.text.from_utf8_slice(path) catch { _ => fail ears.tensors.Wrong { why: "the path is not UTF-8" } }
+    ears.any.open(name, vad)?
+}
+
+/// Runs the model once on nothing, so that the first words do not wait for it to be read in.
+@export("speakeasy_warm") pub fn warm(engine: u64) -> bool {
+    provide { std.tasks.PoolTasks, ears.par.Few(THREADS), ears.card.Metal, ears.card.Cards.Mac } {
+        std.hot.try_with_box_mut<Engine, bool>(engine, |mut e| {
+            e.model.warm() catch { _ => return false }
+            true
+        }) ?? false
+    }
+}
+
+/// Hears the English in `x` (16 kHz, one channel). False: that failed.
+@export("speakeasy_hear") pub fn hear(engine: u64, x: [f32]) -> bool {
+    provide { std.tasks.PoolTasks, ears.par.Few(THREADS), ears.card.Metal, ears.card.Cards.Mac } {
+        std.hot.try_with_box_mut<Engine, bool>(engine, |mut e| {
+            e.text = ""
+            e.text = e.model.words(x, "en") catch { _ => return false }
+            true
+        }) ?? false
+    }
+}
+
+/// The length in bytes of what was last heard (UTF-8), which is written to `out` when it fits.
+@export("speakeasy_text") pub fn text(engine: u64, mut out: [u8]) -> u64 {
+    let s = std.hot.try_with_box<Engine, str>(engine, |e| e.text.clone()) ?? ""
+    let b = std.bytes.of_str(s)
+    if b.len() <= out.len() { for i in 0..b.len() { out[i] = b[i] } }
+    b.len()
+}
+
+@export("speakeasy_close") pub fn close(engine: u64) {
+    provide { std.tasks.PoolTasks, ears.card.Metal, ears.card.Cards.Mac } {
+        if std.hot.try_box_into_inner<Engine>(engine) is .Some(e) { e.model.free() }
+    }
+}

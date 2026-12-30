@@ -19,10 +19,9 @@ enum OnboardingStore {
     static func needsOnboarding(
         isComplete: Bool,
         microphone: PermissionState,
-        accessibility: PermissionState,
-        inputMonitoring: PermissionState
+        accessibility: PermissionState
     ) -> Bool {
-        !isComplete || [microphone, accessibility, inputMonitoring].contains { $0 != .granted }
+        !isComplete || [microphone, accessibility].contains { $0 != .granted }
     }
 }
 
@@ -76,7 +75,6 @@ enum OnboardingEnginePhase: Equatable {
 enum OnboardingPermission: CaseIterable, Hashable {
     case microphone
     case accessibility
-    case inputMonitoring
 }
 
 /// What a permission row shows. `waiting` means Speakeasy asked and is
@@ -91,15 +89,10 @@ enum OnboardingPermissionStatus: Equatable {
 struct OnboardingPermissionClient {
     var microphone: @MainActor () -> PermissionState
     var accessibility: @MainActor () -> PermissionState
-    var inputMonitoring: @MainActor () -> PermissionState
-    /// Adds Speakeasy to the Input Monitoring list (and prompts once).
-    var registerInputMonitoring: @MainActor () -> Void = {}
 
     static let live = OnboardingPermissionClient(
         microphone: { Permissions.microphoneState() },
-        accessibility: { Permissions.accessibilityState() },
-        inputMonitoring: { Permissions.inputMonitoringState() },
-        registerInputMonitoring: { Permissions.requestInputMonitoring() }
+        accessibility: { Permissions.accessibilityState() }
     )
 }
 
@@ -147,7 +140,6 @@ final class OnboardingModel: ObservableObject {
     @Published private(set) var enginePhase: OnboardingEnginePhase = .waiting
     @Published private(set) var microphone: PermissionState = .notDetermined
     @Published private(set) var accessibility: PermissionState = .denied
-    @Published private(set) var inputMonitoring: PermissionState = .denied
     @Published private(set) var shortcut: DictationShortcut = .defaultShortcut
     @Published private(set) var testTranscript: String?
     /// Why the last practice dictation produced no transcript.
@@ -185,7 +177,7 @@ final class OnboardingModel: ObservableObject {
     }
 
     var permissionsGranted: Bool {
-        microphone == .granted && accessibility == .granted && inputMonitoring == .granted
+        microphone == .granted && accessibility == .granted
     }
 
     /// Dictation works once the model is loaded and every permission is on.
@@ -198,7 +190,6 @@ final class OnboardingModel: ObservableObject {
         switch permission {
         case .microphone: return microphone
         case .accessibility: return accessibility
-        case .inputMonitoring: return inputMonitoring
         }
     }
 
@@ -232,7 +223,6 @@ final class OnboardingModel: ObservableObject {
         if !modelPhase.isInstalled { blockers.append("the speech model") }
         if microphone != .granted { blockers.append("Microphone access") }
         if accessibility != .granted { blockers.append("Accessibility access") }
-        if inputMonitoring != .granted { blockers.append("Input Monitoring access") }
         return blockers
     }
 
@@ -347,10 +337,6 @@ final class OnboardingModel: ObservableObject {
                 }
                 self?.refresh()
             }
-        case .inputMonitoring where !visitedSystemSettings:
-            // Registers Speakeasy in the list so there is a switch to turn on.
-            permissionClient.registerInputMonitoring()
-            openSettings(for: permission)
         default:
             openSettings(for: permission)
         }
@@ -361,15 +347,6 @@ final class OnboardingModel: ObservableObject {
         visitedSystemSettings = true
         guidedPermission = permission
         actions.openPermissionSettings(permission)
-    }
-
-    /// Recovers from a stale grant: reset this app's entry, then ask again.
-    func resetInputMonitoring() {
-        Task { [weak self] in
-            _ = await Permissions.resetInputMonitoring()
-            Permissions.requestInputMonitoring()
-            self?.refresh()
-        }
     }
 
     func openKeyboardSettings() {
@@ -426,7 +403,6 @@ final class OnboardingModel: ObservableObject {
         let wasGranted = permissionsGranted
         microphone = permissionClient.microphone()
         accessibility = permissionClient.accessibility()
-        inputMonitoring = permissionClient.inputMonitoring()
         shortcut = actions.currentShortcut()
         requested = requested.filter { state(of: $0) != .granted }
         if let guided = guidedPermission, state(of: guided) == .granted {
@@ -489,7 +465,6 @@ struct OnboardingPreviewScenario {
     var enginePhase: OnboardingEnginePhase = .ready(warmedUp: true)
     var microphone: PermissionState = .granted
     var accessibility: PermissionState = .granted
-    var inputMonitoring: PermissionState = .granted
     var requested: Set<OnboardingPermission> = []
     var visitedSystemSettings = false
     var testTranscript: String?
@@ -499,16 +474,16 @@ struct OnboardingPreviewScenario {
         let downloading = OnboardingModelPhase.downloading(received: 58_000_000, expected: 135_000_000)
         return [
             .init(name: "01-welcome", step: .welcome, modelPhase: downloading, enginePhase: .waiting,
-                  microphone: .notDetermined, accessibility: .denied, inputMonitoring: .denied),
+                  microphone: .notDetermined, accessibility: .denied),
             .init(name: "02-model-downloading", step: .model, modelPhase: downloading, enginePhase: .waiting,
-                  microphone: .notDetermined, accessibility: .denied, inputMonitoring: .denied),
+                  microphone: .notDetermined, accessibility: .denied),
             .init(name: "03-model-failed", step: .model,
                   modelPhase: .failed("You're offline. Connect to the internet and try again."), enginePhase: .waiting,
-                  microphone: .notDetermined, accessibility: .denied, inputMonitoring: .denied),
+                  microphone: .notDetermined, accessibility: .denied),
             .init(name: "04-permissions-none", step: .permissions, modelPhase: downloading, enginePhase: .waiting,
-                  microphone: .notDetermined, accessibility: .denied, inputMonitoring: .denied),
+                  microphone: .notDetermined, accessibility: .denied),
             .init(name: "05-permissions-waiting", step: .permissions, enginePhase: .waiting,
-                  microphone: .granted, accessibility: .denied, inputMonitoring: .denied,
+                  microphone: .granted, accessibility: .denied,
                   requested: [.accessibility], visitedSystemSettings: true),
             .init(name: "06-permissions-all", step: .permissions),
             .init(name: "07-try-loading", step: .tryIt, modelPhase: downloading, enginePhase: .waiting),
@@ -526,8 +501,7 @@ extension OnboardingModel {
     static func preview(_ scenario: OnboardingPreviewScenario) -> OnboardingModel {
         let client = OnboardingPermissionClient(
             microphone: { scenario.microphone },
-            accessibility: { scenario.accessibility },
-            inputMonitoring: { scenario.inputMonitoring }
+            accessibility: { scenario.accessibility }
         )
         let model = OnboardingModel(
             actions: .init(

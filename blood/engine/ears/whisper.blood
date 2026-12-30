@@ -1,0 +1,288 @@
+//! Whisper (OpenAI), written from its published architecture. It hears up to 30 s at once, tells the
+//! language by itself or is told it, and writes the words one piece after the other.
+namespace ears.whisper
+
+pub const HOP: u64 = 160
+const FFT: u64 = 400
+/// Frames of sound in 30 s, and the silence it is given after a shorter voice.
+pub const FULL: u64 = 3000
+const REST: u64 = 100
+/// The most pieces it writes for one hearing.
+const MOST: u64 = 224
+
+pub struct Whisper {
+    bands: Vec<ears.fast.Band>,
+    /// The waves of each of the 201 frequencies over 400 samples, already under the window.
+    waves: ears.linear.Packed,
+    /// One of the two: on the processor, or on the graphics card.
+    ear: Vec<Ear>,
+    card: Vec<ears.card.Card>,
+    /// Why it is not on the card, "" when it is.
+    pub away: str,
+    /// On the processor only: the card has its own.
+    writer: Vec<ears.writer.Writer>,
+    after: Vec<f32>,
+    /// Each piece of words, to look up and to choose from.
+    pieces: Vec<ears.linear.Linear>,
+    d: u64,
+    heads: u64,
+    names: Vec<str>,
+    never: Vec<u64>,
+    not_first: Vec<u64>,
+    start: u64,
+    end: u64,
+    /// The first language, and how many.
+    speaks: u64,
+    tongues: u64,
+    task: Vec<u64>,
+}
+
+/// What makes rows of the bands.
+struct Ear {
+    first: ears.linear.Linear,
+    second: ears.linear.Linear,
+    places: Vec<f32>,
+    layers: Vec<ears.writer.Block>,
+    last: ears.fast.Norm,
+}
+
+/// What was said, and in which language ("fr").
+@derive(std.Default)
+pub struct Said { pub text: str = "", pub language: str = "" }
+
+/// The bands of the sound every 10 ms, for `n` frames, silence past its end.
+pub fn Whisper.listen(m: Whisper, x: [f32], n: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let bins = m.bands.len()
+    let out = Vec.filled<f32>(n * bins, 0.0)
+    let b = ears.par.block(n, n * FFT * (FFT + 2))
+    std.tasks.par_for_chunks_mut(mut out, b * bins, { c: u64, mut o: [f32] => {
+        let r = o.len() / bins
+        let see = Vec.filled<f32>(r * FFT, 0.0)
+        for i in 0..r {
+            let at = (c * b + i) * HOP
+            for j in 0..FFT {
+                // sample at + j - 200; the start is mirrored
+                let p = if at + j >= FFT / 2 { at + j - FFT / 2 } else { FFT / 2 - at - j }
+                if p < x.len() { see[i * FFT + j] = x[p] }
+            }
+        }
+        let z = m.waves.times(see, r, [])
+        let half = FFT / 2 + 1
+        for i in 0..r {
+            let row = z[i * 2 * half..(i + 1) * 2 * half]
+            for q in 0..bins {
+                let e: f32 = 0.0
+                let first = m.bands[q].first
+                for k in 0..m.bands[q].w.len() {
+                    let (re, im) = (row[first + k], row[half + first + k])
+                    e += m.bands[q].w[k] * (re * re + im * im)
+                }
+                o[i * bins + q] = ears.num.log(e.max(0.0000000001)) / 2.3025851
+            }
+        }
+    } })
+    let least = ears.num.largest(out) - 8.0
+    ears.num.map8(mut out, { v => (ears.num.max8(v, std.simd.f32x8.splat(least)) + std.simd.f32x8.splat(4.0)) * std.simd.f32x8.splat(0.25) })
+    out
+}
+
+/// What the sound becomes: rows of d, and how many (none when the graphics card gave up).
+fn Whisper.encode(m: Whisper, sound: [f32], rest: u64) -> (Vec<f32>, u64) needs { ears.card.Cards, std.tasks.Tasks } {
+    let d = m.d
+    let n = std.num.min(sound.len() / HOP + rest, FULL) / 2 * 2
+    let bins = m.bands.len()
+    let bands = m.listen(sound, n)
+    let x = m.ear[0].first.apply(ears.vad.im2col(bands, n, bins, n, 1), n)
+    ears.num.gelu(mut x)
+    let t = n / 2
+    let y = m.ear[0].second.apply(ears.vad.im2col(x, n, d, t, 2), t)
+    ears.num.gelu(mut y)
+    ears.num.add(mut y, m.ear[0].places[..t * d])
+    for l in m.ear[0].layers {
+        l.hear(mut y, t, d, m.heads)
+    }
+    m.ear[0].last.run(mut y)
+    (y, t)
+}
+
+fn Whisper.step(m: Whisper, id: u64, at: u64, mut desk: ears.writer.Desk) -> Vec<f32> needs { std.tasks.Tasks } {
+    let x = if m.pieces[0].w is .Int(q) { q.row(id) } else { Vec.filled<f32>(m.d, 0.0) }
+    ears.num.add(mut x, m.after[at * m.d..(at + 1) * m.d])
+    m.writer[0].step(mut desk, x)
+}
+
+/// What is said in `x` (16 kHz, 30 s at most). `language`: a code ("fr"), or "" for it to tell.
+pub fn Whisper.hear(m: Whisper, x: [f32], language: str) -> Said needs { ears.card.Cards, std.tasks.Tasks } {
+    if m.card.len() > 0 {
+        let line = ears.line.Line.of([(0u64, x.len())])
+        let all = m.hear_all(x, mut line, [], language)
+        return std.mem.take(mut all[0])
+    }
+    let (said, again) = m.write(x, language, REST)
+    if !again { return said }
+    // it learned on 30 s each time: with less after the voice it may start over, large ones above all
+    let (said, _) = m.write(x, language, FULL)
+    said
+}
+
+/// Does it write several sounds at a time?
+pub fn Whisper.together(m: Whisper) -> bool { m.card.len() > 0 }
+
+/// What is said in each part of `x` of the line, on the graphics card; `vad` finds those that are not there yet.
+pub fn Whisper.hear_all(m: Whisper, x: [f32], mut line: ears.line.Line, vad: [ears.vad.Vad], language: str) -> Vec<Said> needs { ears.card.Cards, std.tasks.Tasks } {
+    let out: Vec<Said> = []
+    let tongue: Option<u64> = .None
+    for i in 0..m.tongues { if m.names[m.speaks + i] == "<|$language|>" { tongue = .Some(m.speaks + i) } }
+    let ask = ears.card.Ask { start: m.start, tongues: m.tongues > 0, tongue, task: m.task.clone(), end: m.end, most: MOST, once: false, rest: REST }
+    let .Some(wrote) = ears.card.Cards.write(m.card[0], m, x, mut line, vad, ask) else { return out }
+    let left: Vec<u64> = []
+    for i in 0..wrote.len() {
+        if wrote[i].again { left.push(i) }
+        out.push(m.said(wrote[i]))
+    }
+    if left.len() == 0 { return out }
+    // it learned on 30 s each time: with less after the voice it may start over, large ones above all
+    let parts: Vec<(u64, u64)> = []
+    for i in left { parts.push(line.parts[i]) }
+    let again = ears.line.Line.of(parts)
+    ask.once = true
+    ask.rest = FULL
+    let .Some(wrote) = ears.card.Cards.write(m.card[0], m, x, mut again, [], ask) else { return out }
+    for i in 0..left.len() { out[left[i]] = m.said(wrote[i]) }
+    out
+}
+
+fn Whisper.said(m: Whisper, w: ears.card.Wrote) -> Said {
+    let name = if m.tongues > 0 && w.tongue > 0 { m.names[w.tongue].replace("<|", "").replace("|>", "") } else { "en" }
+    Said { text: if w.again { "" } else { m.spell(ears.writer.unlooped(w.said)) }, language: name }
+}
+
+/// `rest`: how many frames of silence it is given after the voice. True: it said something twice, and
+/// was stopped there when it had not all of its 30 s.
+fn Whisper.write(m: Whisper, x: [f32], language: str, rest: u64) -> (Said, bool) needs { ears.card.Cards, std.tasks.Tasks } {
+    let (rows, t) = m.encode(x, rest)
+    if t == 0 { return (Said { text: "", language: "" }, false) }
+    let desk = m.writer[0].sit(rows, t)
+    let at: u64 = 0
+    let y = m.step(m.start, at, mut desk)
+    let tongue: u64 = 0
+    if m.tongues > 0 {
+        let known = false
+        for i in 0..m.tongues { if m.names[m.speaks + i] == "<|$language|>" { tongue = i; known = true } }
+        if !known { tongue = ears.fast.best_of(m.pieces[0].here(y, 1)[m.speaks..m.speaks + m.tongues]) }
+        at += 1
+        y = m.step(m.speaks + tongue, at, mut desk)
+    }
+    for k in m.task {
+        at += 1
+        y = m.step(k, at, mut desk)
+    }
+    let said: Vec<u64> = []
+    let most = std.num.min(MOST, m.after.len() / m.d - at - 1)
+    while said.len() < most && !ears.writer.looping(said) {
+        let z = m.pieces[0].apply_one(y)
+        for k in m.never { z[k] = -1000000.0 }
+        // nothing but words from here on
+        for k in m.end + 1..z.len() { z[k] = -1000000.0 }
+        if said.len() == 0 { for k in m.not_first { z[k] = -1000000.0 } }
+        let id = ears.fast.best_of(z)
+        if id == m.end { break }
+        said.push(id)
+        if rest < FULL && ears.writer.again(said) { return (Said { text: "", language: "" }, true) }
+        at += 1
+        y = m.step(id, at, mut desk)
+    }
+    let name = if m.tongues > 0 { m.names[m.speaks + tongue].replace("<|", "").replace("|>", "") } else { "en" }
+    (Said { text: m.spell(ears.writer.unlooped(said)), language: name }, false)
+}
+
+/// The text of these pieces, whose letters stand for bytes.
+fn Whisper.spell(m: Whisper, said: [u64]) -> str {
+    let out: Vec<u8> = []
+    for id in said { for v in ears.text.scalars(m.names[id]) {
+        // the bytes that are no letter by themselves come after U+0100, in their order
+        let byte = if v < 256 { v } else if v < 256 + 33 { v - 256 } else if v < 256 + 67 { v - 256 - 33 + 127 } else { 173 }
+        out.push(byte.to_u8())
+    } }
+    std.text.show(std.text.from_utf8_lossy(out).trim())
+}
+
+/// How many languages there are from piece `first` on: two or three letters between bars.
+pub fn tongues(g: ears.gguf.Gguf, first: u64, all: u64) -> u64 {
+    let n: u64 = 0
+    while first + n < std.num.min(all, g.pieces.len()) && g.pieces[first + n].len() <= 7 && g.pieces[first + n].starts_with("<|") { n += 1 }
+    n
+}
+
+/// The model of the GGUF file whose bytes are `b`.
+pub fn Whisper.load(g: ears.gguf.Gguf, b: [u8]) -> Whisper needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let d = g.setting("stt.whisper.encoder.d_model", 32, 4096)?
+    let bins = g.setting("stt.frontend.num_mels", 8, 512)?
+    let all = g.setting("stt.whisper.decoder.vocab_size", 1000, 1 << 20)?
+    let places = g.setting("stt.whisper.encoder.max_source_positions", FULL / 2, FULL / 2)?
+    let after = g.setting("stt.whisper.decoder.max_target_positions", 16, 4096)?
+    let end = g.setting("tokenizer.ggml.eos_token_id", 1, all - 1)?
+    let start = g.setting("stt.whisper.sot_token_id", 1, all - 1)?
+    let plain = g.setting("stt.whisper.no_timestamps_token_id", 1, all - 1)?
+    if g.pieces.len() < all { fail ears.tensors.shape() }
+    // languages follow the start
+    let speaks = start + 1
+    let tongues = tongues(g, speaks, all)
+    let task: Vec<u64> = []
+    if tongues > 0 { task.push(g.setting("stt.whisper.transcribe_token_id", 1, all - 1)?) }
+    task.push(plain)
+    let half = FFT / 2 + 1
+    let waves = Vec.filled<f32>(2 * half * FFT, 0.0)
+    for j in 0..FFT {
+        let w = 0.5 - 0.5 * (2.0 * std.f64.PI * j.to_f64() / FFT.to_f64()).cos()
+        for k in 0..half {
+            let turn = 2.0 * std.f64.PI * (j * k % FFT).to_f64() / FFT.to_f64()
+            waves[k * FFT + j] = (w * turn.cos()).to_f32()
+            waves[(half + k) * FFT + j] = (w * turn.sin()).to_f32()
+        }
+    }
+    let never: Vec<u64> = []
+    for k in g.lists.get("stt.whisper.suppress_tokens") ?? [] { if k < all { never.push(k) } }
+    let not_first: Vec<u64> = []
+    for k in g.lists.get("stt.whisper.begin_suppress_tokens") ?? [] { if k < all { not_first.push(k) } }
+    let hears = ears.writer.Names { own_norm: "norm_attn", own: "attn", cross_norm: "", cross: "", out: "out", norm: "norm_ffn", up: "ffn.fc1", down: "ffn.fc2" }
+    let writes = ears.writer.Names { own_norm: "norm_self", own: "self_attn", cross_norm: "norm_cross", cross: "cross_attn", out: "out", norm: "norm_ffn", up: "ffn.fc1", down: "ffn.fc2" }
+    let place = ears.card.Cards.load(g, b, "stt.whisper.encoder")
+    let card = std.mem.take(mut place.card)
+    let ear: Vec<Ear> = []
+    if card.len() == 0 {
+        ear.push(Ear {
+            first: g.floats(b, "enc.conv.0", d, 3 * bins)?,
+            second: g.linear(b, "enc.conv.1", d, 3 * d)?,
+            places: g.vec(b, "enc.pos_emb.weight", places * d)?,
+            layers: ears.writer.blocks(g, b, "enc.blocks", "stt.whisper.encoder", hears, d, g.setting("stt.whisper.encoder.ffn_dim", 32, 16384)?, false)?,
+            last: ears.fast.Norm.load(g, b, "enc.final_norm", d)?,
+        })
+    }
+    let writer: Vec<ears.writer.Writer> = []
+    let pieces: Vec<ears.linear.Linear> = []
+    if card.len() == 0 {
+        writer.push(ears.writer.Writer.load(g, b, "dec.blocks", "stt.whisper.decoder", "dec.final_norm", writes, d, g.setting("stt.whisper.decoder.ffn_dim", 32, 16384)?, false)?)
+        pieces.push(g.bytes(b, "dec.token_embd", all, d)?)
+    }
+    Whisper {
+        bands: ears.fast.bands_of(bins, FFT),
+        waves: ears.linear.Packed.from_rows(waves, 2 * half, FFT),
+        ear,
+        card,
+        away: place.wrong,
+        writer,
+        after: g.vec(b, "dec.pos_emb.weight", after * d)?,
+        pieces,
+        d,
+        heads: g.setting("stt.whisper.encoder.n_heads", 1, 64)?,
+        names: g.pieces.clone(),
+        never,
+        not_first,
+        start,
+        end,
+        speaks,
+        tongues,
+        task,
+    }
+}

@@ -1,0 +1,146 @@
+//! Just enough of the ONNX format (protobuf) to take the weights out of a file, by name: the
+//! initializers and the Constant nodes, those of subgraphs too.
+namespace ears.onnx
+
+/// The float tensors of a file (the only ones read here), by name.
+pub fn weights(b: [u8]) -> Map<str, Vec<f32>> fails { ears.tensors.Wrong } {
+    let out = Map.new<str, Vec<f32>>()
+    let found = false
+    let r = Reader { at: 0 }
+    while r.at < b.len() {
+        let f = r.field(b)?
+        if f.num == 7 {
+            graph(bytes(b, f)?, 0, mut out)?
+            found = true
+        }
+    }
+    if !found { fail ears.tensors.Wrong { why: "not an ONNX model" } }
+    out
+}
+
+/// `depth` keeps a crafted file from exhausting the stack.
+fn graph(b: [u8], depth: u64, mut out: Map<str, Vec<f32>>) fails { ears.tensors.Wrong } {
+    if depth > 8 { fail ears.tensors.Wrong { why: "ONNX model: subgraphs nested too deep" } }
+    let r = Reader { at: 0 }
+    while r.at < b.len() {
+        let f = r.field(b)?
+        if f.num == 1 { node(bytes(b, f)?, depth, mut out)? }
+        if f.num == 5 {
+            let t = tensor(bytes(b, f)?)?
+            if t.values is .Some(v) { out.insert(t.name.clone(), v.clone()) }
+        }
+    }
+}
+
+/// NodeProto: output 2, operator 4, attribute 5 (tensor 5, graph 6).
+fn node(b: [u8], depth: u64, mut out: Map<str, Vec<f32>>) fails { ears.tensors.Wrong } {
+    let constant = false
+    let output: Option<str> = .None
+    let value: Option<Vec<f32>> = .None
+    let r = Reader { at: 0 }
+    while r.at < b.len() {
+        let f = r.field(b)?
+        if f.num == 2 && output is .None { output = .Some(name(bytes(b, f)?)?) }
+        if f.num == 4 { constant = name(bytes(b, f)?)? == "Constant" }
+        if f.num != 5 { continue }
+        let attribute = bytes(b, f)?
+        let q = Reader { at: 0 }
+        while q.at < attribute.len() {
+            let a = q.field(attribute)?
+            if a.num == 5 { value = tensor(bytes(attribute, a)?)?.values }
+            if a.num == 6 { graph(bytes(attribute, a)?, depth + 1, mut out)? }
+        }
+    }
+    if constant && output is .Some(o) && value is .Some(v) { out.insert(o.clone(), v.clone()) }
+}
+
+struct Tensor {
+    name: str,
+    /// None: not a float tensor.
+    values: Option<Vec<f32>>,
+}
+
+/// TensorProto: dims 1, type 2 (1 = float), floats 4, name 8, raw bytes 9.
+fn tensor(b: [u8]) -> Tensor fails { ears.tensors.Wrong } {
+    let n: u64 = 1
+    let ty: u64 = 0
+    let called = ""
+    let v = Vec.new<f32>()
+    let r = Reader { at: 0 }
+    while r.at < b.len() {
+        let f = r.field(b)?
+        if f.num == 1 {
+            if f.kind == 0 {
+                n = times(n, f.value)?
+            } else {
+                let d = bytes(b, f)?
+                let q = Reader { at: 0 }
+                while q.at < d.len() { n = times(n, q.varint(d)?)? }
+            }
+        }
+        if f.num == 2 { ty = f.value }
+        if f.num == 4 && f.kind == 5 { v.push(ears.tensors.f32_at(b, f.at)) }
+        if (f.num == 4 && f.kind == 2) || f.num == 9 {
+            let d = bytes(b, f)?
+            for i in 0..d.len() / 4 { v.push(ears.tensors.f32_at(d, i * 4)) }
+        }
+        if f.num == 8 { called = name(bytes(b, f)?)? }
+    }
+    if ty != 1 { return Tensor { name: called, values: .None } }
+    if v.len() != n { fail ears.tensors.Wrong { why: "ONNX model: tensor size does not match its shape" } }
+    Tensor { name: called, values: .Some(v) }
+}
+
+fn times(n: u64, d: u64) -> u64 fails { ears.tensors.Wrong } {
+    if d > (1u64 << 31) || n * d > (1u64 << 31) { fail ears.tensors.Wrong { why: "ONNX model: tensor too large" } }
+    n * d
+}
+
+struct Field {
+    num: u64,
+    /// 0: a number; 1: 8 bytes; 2: `len` bytes at `at`; 5: 4 bytes at `at`.
+    kind: u64,
+    value: u64,
+    at: u64,
+    len: u64,
+}
+
+fn bytes(b: [u8], f: Field) -> [u8] fails { ears.tensors.Wrong } {
+    if f.kind != 2 { fail ears.tensors.Wrong { why: "ONNX model: unexpected field type" } }
+    b[f.at..f.at + f.len]
+}
+
+fn name(b: [u8]) -> str fails { ears.tensors.Wrong } {
+    std.text.from_utf8_slice(b) catch { _ => fail ears.tensors.Wrong { why: "ONNX model: bad name" } }
+}
+
+struct Reader { at: u64 }
+
+fn Reader.varint(mut r: Reader, b: [u8]) -> u64 fails { ears.tensors.Wrong } {
+    let v: u64 = 0
+    for i in 0..10 {
+        if r.at >= b.len() { fail ears.tensors.Wrong { why: "ONNX model: truncated" } }
+        let c = b[r.at].to_u64()
+        r.at += 1
+        if i < 9 { v = v | ((c & 0x7f) << (7 * i)) }
+        if c & 0x80 == 0 { return v }
+    }
+    fail ears.tensors.Wrong { why: "ONNX model: bad varint" }
+}
+
+fn Reader.field(mut r: Reader, b: [u8]) -> Field fails { ears.tensors.Wrong } {
+    let key = r.varint(b)?
+    let kind = key & 7
+    let f = Field { num: key >> 3, kind, value: 0, at: r.at, len: 0 }
+    if kind == 0 {
+        f.value = r.varint(b)?
+        return f
+    }
+    f.len = if kind == 1 { 8 } else if kind == 5 { 4 } else if kind == 2 { r.varint(b)? } else {
+        fail ears.tensors.Wrong { why: "ONNX model: unsupported field type" }
+    }
+    f.at = r.at
+    if f.len > b.len() - r.at { fail ears.tensors.Wrong { why: "ONNX model: truncated" } }
+    r.at += f.len
+    f
+}

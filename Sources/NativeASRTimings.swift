@@ -1,6 +1,6 @@
 /// Cross-reported native-side timings for one transcription run.
 ///
-/// `totalMs` is measured inside the Rust bridge; comparing it against the
+/// `totalMs` is measured around the engine call; comparing it against the
 /// caller's wall clock exposes boundary overhead for free, and
 /// `realtimeFactor` shows how far inference is from keeping up with speech.
 struct NativeASRTimings: Equatable, Sendable {

@@ -37,10 +37,10 @@ final class CaptureStopTimingTests: XCTestCase {
     func testGraceIntervalIsDeterministicForSteadyCadence() {
         var timing = CaptureStopTiming()
         for index in 0..<8 {
-            timing.recordCallback(timestampNs: UInt64(index) * 20_000_000)
+            timing.recordCallback(timestampNs: UInt64(index) * 60_000_000)
         }
 
-        XCTAssertEqual(timing.graceInterval(), 0.04, accuracy: 0.000_1)
+        XCTAssertEqual(timing.graceInterval(), 0.09, accuracy: 0.000_1)
     }
 
     func testGraceIntervalUsesEmaAtMinimumCallbackCount() {

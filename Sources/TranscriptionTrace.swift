@@ -42,6 +42,10 @@ struct TranscriptionTrace: Sendable {
     var tailSeconds: Double?
     var segmentWaitMs: Double?
     var stageChanges: [StageChange] = []
+    /// User corrections that rewrote the delivered text, one per replacement.
+    var firedCorrectionIDs: [UUID] = []
+    /// Bundle ID of the app the text was pasted into, when known.
+    var deliveryBundleID: String?
 
     init(
         id: UUID = UUID(),
