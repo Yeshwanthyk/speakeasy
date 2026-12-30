@@ -30,6 +30,22 @@ struct Cli {
     skip_warmup: bool,
 }
 
+/// Opt-in local debugging: when `SPEECH_BENCH_TEXT_LOG` names a file, append
+/// each fixture's transcript to it. Result JSONL never carries transcript text.
+fn log_transcript(fixture_id: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("SPEECH_BENCH_TEXT_LOG") else {
+        return Ok(());
+    };
+    let line = serde_json::json!({ "fixture_id": fixture_id, "text": text });
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("failed to open transcript log: {error}"))?;
+    writeln!(file, "{line}").map_err(|error| format!("failed to write transcript log: {error}"))
+}
+
 fn main() {
     if let Err(error) = run() {
         eprintln!("speech-bench-worker: {error}");
@@ -137,6 +153,9 @@ fn run() -> Result<(), String> {
                 Ok(output) => {
                     if output.truncated {
                         failed = true;
+                    }
+                    if repetition == 0 {
+                        log_transcript(&fixture.definition.id, &output.text)?;
                     }
                     SampleRecord {
                         schema: PROTOCOL_SCHEMA.into(),

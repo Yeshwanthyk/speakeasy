@@ -14,13 +14,14 @@ final class DiagnosticsStoreTests: XCTestCase {
     private func trace(
         id: UUID = UUID(),
         backend: String = "parakeet-unified-en",
-        withTimings: Bool = true
+        withTimings: Bool = true,
+        sampleCount: Int = 32_000
     ) -> TranscriptionTrace {
         var trace = TranscriptionTrace(id: id, hotkeyPressedAt: 1_000_000, backend: backend)
         if withTimings {
             trace.markCaptureStarted(at: 2_000_000)
             trace.markHotkeyReleased(at: 3_000_000)
-            trace.markStopReturned(sampleCount: 32_000, at: 3_500_000)
+            trace.markStopReturned(sampleCount: sampleCount, at: 3_500_000)
             trace.markTranscriptionStarted(at: 4_000_000)
             trace.markTranscriptionEnded(at: 8_000_000)
             trace.markPasteRequested(at: 9_000_000)
@@ -283,5 +284,70 @@ final class DiagnosticsStoreTests: XCTestCase {
         XCTAssertEqual(aggregate.wordCount, 5)
         XCTAssertEqual(aggregate.measuredWordCount, 5)
         XCTAssertEqual(aggregate.speakingDurationMs, 2_000, accuracy: 0.001)
+    }
+
+    func testIdleHoldRule() {
+        XCTAssertTrue(DiagnosticsStore.isIdleHold(durationMs: 3_600_000, wordCount: 1_843))
+        XCTAssertFalse(DiagnosticsStore.isIdleHold(durationMs: 60_000, wordCount: 120), "a minute of normal speech")
+        XCTAssertFalse(DiagnosticsStore.isIdleHold(durationMs: 20_000, wordCount: 2), "short takes are never idle")
+    }
+
+    func testAccidentalLongHoldKeepsWordsButNotItsSpeakingTime() async {
+        let store = DiagnosticsStore(fileURL: temporaryStatsURL())
+        // Ten minutes held, five words spoken.
+        _ = await store.record(
+            trace: trace(sampleCount: 16_000 * 600),
+            outcome: .eventsPosted,
+            text: "one two three four five"
+        ).value
+
+        let aggregate = store.snapshot().lifetime
+        XCTAssertEqual(aggregate.wordCount, 5)
+        XCTAssertEqual(aggregate.measuredWordCount, 0)
+        XCTAssertEqual(aggregate.speakingDurationMs, 0, accuracy: 0.001)
+    }
+
+    func testTalliesCountOnlyDeliveredDictations() async {
+        let store = DiagnosticsStore(fileURL: temporaryStatsURL())
+        let correction = UUID()
+        var delivered = trace()
+        delivered.firedCorrectionIDs = [correction, correction]
+        delivered.deliveryBundleID = "com.apple.Notes"
+        _ = await store.record(trace: delivered, outcome: .eventsPosted, text: "debug it").value
+
+        var failed = trace()
+        failed.firedCorrectionIDs = [correction]
+        failed.deliveryBundleID = "com.apple.Notes"
+        _ = await store.record(trace: failed, outcome: .transcriptionFailed, text: "debug").value
+
+        var copied = trace()
+        copied.firedCorrectionIDs = [correction]
+        copied.deliveryBundleID = "com.apple.Notes"
+        _ = await store.record(trace: copied, outcome: .clipboardUpdated, text: "debug").value
+
+        let document = store.snapshot()
+        XCTAssertEqual(document.correctionHits, [correction.uuidString: 3])
+        XCTAssertEqual(document.deliveryApps, ["com.apple.Notes": 1], "clipboard copies did not land in an app")
+    }
+
+    func testStatsWithoutTalliesStillLoad() throws {
+        let data = Data(#"{"schemaVersion":3,"lifetime":{},"dailyBuckets":[],"latencySamples":[]}"#.utf8)
+        let document = try DiagnosticsDocument.validated(from: data)
+        XCTAssertEqual(document.correctionHits, [:])
+        XCTAssertEqual(document.deliveryApps, [:])
+    }
+
+    func testTimeSavedFollowsTheTypingSpeed() {
+        var document = DiagnosticsDocument()
+        document.lifetime.attemptCount = 1
+        document.lifetime.wordCount = 1_400
+        document.lifetime.measuredWordCount = 1_400
+        document.lifetime.speakingDurationMs = 600_000
+        let summary = DiagnosticsFormatter.summary(document: document, today: "2026-08-07")
+
+        XCTAssertEqual(summary.timeSavedMs(typingWordsPerMinute: 70), 600_000, accuracy: 0.001)
+        XCTAssertEqual(summary.timeSavedMs(typingWordsPerMinute: 40), 1_500_000, accuracy: 0.001)
+        XCTAssertEqual(summary.timeSavedMs(typingWordsPerMinute: 150), 0, "never negative")
+        XCTAssertEqual(summary.speakingWordsPerMinute ?? 0, 140, accuracy: 0.001)
     }
 }

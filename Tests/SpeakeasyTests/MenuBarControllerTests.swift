@@ -28,7 +28,7 @@ final class MenuBarControllerTests: XCTestCase {
 
         XCTAssertEqual(menu.items.first?.title, "Speakeasy")
         XCTAssertNotNil(menu.items.first?.view)
-        XCTAssertTrue(menu.items.contains { $0.title == "Dictate with fn — transcripts appear here" })
+        XCTAssertTrue(menu.items.contains { $0.title == "No transcripts yet" })
         let settings = menu.items.first { $0.title == "Settings…" }
         XCTAssertEqual(settings?.keyEquivalent, ",")
         XCTAssertEqual(settings?.keyEquivalentModifierMask, [.command])
@@ -47,7 +47,9 @@ final class MenuBarControllerTests: XCTestCase {
             "Transcript 8", "Transcript 7", "Transcript 6", "Transcript 5", "Transcript 4"
         ])
         XCTAssertTrue(menu.items.contains { $0.title == "Copy Last Transcript" })
-        XCTAssertTrue(menu.items.contains { $0.title == "Paste Last Transcript" })
+        let newest = menu.items.first { $0.representedObject as? String == "Transcript 8" }
+        XCTAssertEqual(newest?.keyEquivalent, "v")
+        XCTAssertEqual(newest?.keyEquivalentModifierMask, [.command, .shift])
         XCTAssertFalse(menu.items.contains { $0.title.hasPrefix("All Transcripts") })
     }
 

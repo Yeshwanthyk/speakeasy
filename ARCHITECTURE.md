@@ -34,7 +34,7 @@ UI-affecting collaborators are main-actor isolated. Blocking capture stop and na
 
 The accepted transcript records per-stage change counts alongside the raw and delivered text; e2e traces contain counts only, never transcript text.
 
-Every terminal outcome flows through `recordTerminal` into `E2ETraceStore`, an append-only JSONL log of per-pass records gated on mandatory milestones (successful deliveries require capture start, key-up, stop return, transcription start/end, and paste request). `E2ESummarizer` reports segment medians over successful insertions only, excluding user think-time by construction.
+Every terminal outcome flows through `recordTerminal` into `E2ETraceStore`, an append-only JSONL log of per-pass records gated on mandatory milestones (successful deliveries require capture start, key-up, stop return, transcription start/end, and paste request).
 Production creates `logs/dictation-e2e.jsonl` under its bundle-ID Application Support directory at coordinator startup and logs write errors. Each record includes the sleep-inclusive key-down idle gap since the last successful native inference, whether rewarm started during the pass, whether any rewarm was still in flight when finalization began, and native total/session-wait milliseconds when the bridge returned success. A cancelled or timed-out pass may not have native timings yet. The same fields appear in the terminal OSLog line.
 
 ## Markups (draw while dictating)

@@ -4,19 +4,19 @@ import XCTest
 final class OnboardingStoreTests: XCTestCase {
     func testNeedsOnboardingUntilCompletedWithAllPermissions() {
         XCTAssertTrue(OnboardingStore.needsOnboarding(
-            isComplete: false, microphone: .granted, accessibility: .granted, inputMonitoring: .granted
+            isComplete: false, microphone: .granted, accessibility: .granted
         ))
         XCTAssertFalse(OnboardingStore.needsOnboarding(
-            isComplete: true, microphone: .granted, accessibility: .granted, inputMonitoring: .granted
+            isComplete: true, microphone: .granted, accessibility: .granted
         ))
     }
 
     func testRevokedPermissionReopensOnboarding() {
         XCTAssertTrue(OnboardingStore.needsOnboarding(
-            isComplete: true, microphone: .denied, accessibility: .granted, inputMonitoring: .granted
+            isComplete: true, microphone: .denied, accessibility: .granted
         ))
         XCTAssertTrue(OnboardingStore.needsOnboarding(
-            isComplete: true, microphone: .granted, accessibility: .granted, inputMonitoring: .denied
+            isComplete: true, microphone: .granted, accessibility: .denied
         ))
     }
 

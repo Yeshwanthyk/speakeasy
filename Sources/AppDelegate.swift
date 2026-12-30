@@ -30,8 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let needsOnboarding = OnboardingStore.needsOnboarding(
                 isComplete: OnboardingStore.isComplete(),
                 microphone: Permissions.microphoneState(),
-                accessibility: Permissions.accessibilityState(),
-                inputMonitoring: Permissions.inputMonitoringState()
+                accessibility: Permissions.accessibilityState()
             )
             if needsOnboarding {
                 showOnboarding()
@@ -327,14 +326,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let currentPID = ProcessInfo.processInfo.processIdentifier
         let current = AppInstanceSelector.Descriptor(
             pid: currentPID,
-            bundleURL: Bundle.main.bundleURL
+            bundleURL: Bundle.main.bundleURL,
+            launchDate: NSRunningApplication.current.launchDate
         )
         let othersByPID = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
             .filter { $0.processIdentifier != currentPID }
             .reduce(into: [Int32: AppInstanceSelector.Descriptor]()) { result, application in
                 result[application.processIdentifier] = AppInstanceSelector.Descriptor(
                     pid: application.processIdentifier,
-                    bundleURL: application.bundleURL
+                    bundleURL: application.bundleURL,
+                    launchDate: application.launchDate
                 )
             }
         let others = Array(othersByPID.values)
@@ -346,6 +347,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .terminateSelf(let preferred):
             let path = preferred.bundleURL?.path ?? "another location"
             presentAndTerminate(message: "Speakeasy is already running from \(path). Quit that copy before launching another.")
+            return false
+
+        case .yieldToRunning(let running):
+            logger.info("Speakeasy is already running as pid \(running.pid); quitting this copy")
+            NSRunningApplication(processIdentifier: running.pid)?.activate(options: [])
+            NSApplication.shared.terminate(nil)
             return false
 
         case .terminateOthers(let pids):

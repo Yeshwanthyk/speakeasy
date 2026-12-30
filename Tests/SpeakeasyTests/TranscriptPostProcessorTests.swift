@@ -15,6 +15,16 @@ final class TranscriptPostProcessorTests: XCTestCase {
         ])
     }
 
+    func testReportsWhichCorrectionsFiredOnlyForPersonalCorrections() throws {
+        let cuda = TranscriptCorrection(heard: "kudo", written: "CUDA")
+        let debug = TranscriptCorrection(heard: "deepug", written: "debug")
+        let processor = try TranscriptPostProcessor(corrections: [cuda, debug])
+        XCTAssertEqual(processor.process("plain text comma done").firedCorrectionIDs, [])
+        let result = processor.process("kudo and deepug and kudo question mark")
+        XCTAssertEqual(result.finalText, "CUDA and debug and CUDA?")
+        XCTAssertEqual(result.firedCorrectionIDs, [cuda.id, debug.id, cuda.id])
+    }
+
     func testCommandsFormatPunctuationAndLineBreaks() {
         let processor = TranscriptPostProcessor()
 

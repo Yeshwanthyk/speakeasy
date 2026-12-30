@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "corrections": [
+    {
+      "id": "DD81C622-8461-5F10-A994-727B46798214",
+      "heard": "hill climb",
+      "written": "hillclimb",
+      "isEnabled": true
+    },
+    {
+      "id": "9E889A00-27AE-5821-AD29-BAE0B1D3A654",
+      "heard": "hill climbed",
+      "written": "hillclimbed",
+      "isEnabled": true
+    },
+    {
+      "id": "E7421B7F-2987-505A-A979-D61516D66960",
+      "heard": "hill climbing",
+      "written": "hillclimbing",
+      "isEnabled": true
+    },
+    {
+      "id": "E44BA919-C558-5B86-A948-A9D5C36A7499",
+      "heard": "hill climbs",
+      "written": "hillclimbs",
+      "isEnabled": true
+    },
+    {
+      "id": "67887484-D857-5377-BB79-46E45DA230AF",
+      "heard": "hell climb",
+      "written": "hillclimb",
+      "isEnabled": true
+    },
+    {
+      "id": "FE80B51F-464A-504A-AF93-F6518E1B4561",
+      "heard": "health climb",
+      "written": "hillclimb",
+      "isEnabled": true
+    },
+    {
+      "id": "C52A10A9-0199-5A7A-AF86-CECD2A736412",
+      "heard": "work tree",
+      "written": "worktree",
+      "isEnabled": true
+    },
+    {
+      "id": "13EEBC91-83AA-5C85-B831-7AC5A5BB9CB5",
+      "heard": "work trees",
+      "written": "worktrees",
+      "isEnabled": true
+    },
+    {
+      "id": "7AE709B6-94D7-5742-B1AF-F541FE460083",
+      "heard": "sub agent",
+      "written": "subagent",
+      "isEnabled": true
+    },
+    {
+      "id": "B431811F-F26D-54DD-8D88-EBFDADA7CB24",
+      "heard": "sub agents",
+      "written": "subagents",
+      "isEnabled": true
+    },
+    {
+      "id": "9665E6AD-3C4E-5EE0-932D-9DAEE7A64B9C",
+      "heard": "deepug",
+      "written": "debug",
+      "isEnabled": true
+    },
+    {
+      "id": "0DD25DFE-7184-5D46-8EAB-296A64593D94",
+      "heard": "debuk",
+      "written": "debug",
+      "isEnabled": true
+    },
+    {
+      "id": "E579BAAE-451D-51EE-AB5D-012B739569C6",
+      "heard": "macrunner",
+      "written": "Mac runner",
+      "isEnabled": true
+    },
+    {
+      "id": "9EEFA22D-064E-54F5-853F-2F3CF4C012C5",
+      "heard": "cloud code",
+      "written": "Claude Code",
+      "isEnabled": true
+    },
+    {
+      "id": "5819AD70-5E02-5974-8855-930B4F0C82F6",
+      "heard": "cloud desktop",
+      "written": "Claude Desktop",
+      "isEnabled": true
+    }
+  ]
+}

@@ -6,7 +6,7 @@ final class HallucinationFilterTests: XCTestCase {
         let filter = HallucinationFilter()
 
         for phrase in ["yeah", "okay.", "uh-huh", "bye", "no", "thank you"] {
-            XCTAssertFalse(filter.isLikelyHallucination(phrase))
+            XCTAssertFalse(filter.verdict(for: phrase).isRejected)
             XCTAssertEqual(filter.verdict(for: phrase, activeDurationSeconds: 0.8, activeRMS: 0.01), .accepted)
         }
         XCTAssertEqual(filter.verdict(for: "bye", activeDurationSeconds: 0.8, activeRMS: 0.001), .rejected(.exactPattern))
@@ -21,14 +21,14 @@ final class HallucinationFilterTests: XCTestCase {
     func testRealPhraseIsNotFiltered() {
         let filter = HallucinationFilter()
 
-        XCTAssertFalse(filter.isLikelyHallucination("Yeah, that sounds good."))
+        XCTAssertFalse(filter.verdict(for: "Yeah, that sounds good.").isRejected)
     }
 
     func testCustomPatternsCanBeInjected() {
         let filter = HallucinationFilter(patterns: ["custom"])
 
         XCTAssertEqual(filter.verdict(for: "custom", activeDurationSeconds: 0.5, activeRMS: 0.001), .rejected(.exactPattern))
-        XCTAssertFalse(filter.isLikelyHallucination("yeah"))
+        XCTAssertFalse(filter.verdict(for: "yeah").isRejected)
     }
 
     func testVerdictReturnsTypedReasonWithoutTranscriptContent() {
@@ -39,7 +39,7 @@ final class HallucinationFilterTests: XCTestCase {
             .rejected(.exactPattern)
         )
         XCTAssertEqual(
-            filter.rejectionReason(for: "okay.", activeDurationSeconds: 0.5, activeRMS: 0.001),
+            filter.verdict(for: "okay.", activeDurationSeconds: 0.5, activeRMS: 0.001).rejectionReason,
             .exactPattern
         )
     }

@@ -35,7 +35,8 @@ enum DictationTextDecision: Equatable, Sendable {
             ProcessedTranscript(
                 rawText: processed.rawText,
                 finalText: finalText,
-                stageChanges: processed.stageChanges
+                stageChanges: processed.stageChanges,
+                firedCorrectionIDs: processed.firedCorrectionIDs
             )
         )
     }

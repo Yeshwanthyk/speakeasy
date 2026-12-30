@@ -3,10 +3,6 @@ import Foundation
 /// Chart-ready view of the locally stored diagnostics document for the
 /// Advanced settings page. Built off the view body, on refresh.
 struct SettingsInsights: Equatable {
-    enum Tone: Equatable {
-        case green, teal, blue, purple, yellow, orange, red, gray
-    }
-
     struct Day: Equatable, Identifiable {
         let id: String
         let date: Date
@@ -15,31 +11,41 @@ struct SettingsInsights: Equatable {
         let isToday: Bool
     }
 
-    struct Share: Equatable, Identifiable {
+    /// A labelled count for the ranked lists on the Advanced page.
+    struct Tally: Equatable, Identifiable {
         let id: String
         let count: Int
-        let tone: Tone
     }
 
     static let chartDayCount = 14
-    static let empty = SettingsInsights(days: [], streakDays: 0, outcomes: [], latency: [], modelUsage: [:], averageWordsPerDictation: 0)
+    static let maxFixedWords = 5
+    static let maxApps = 4
+    static let empty = SettingsInsights(days: [], modelUsage: [:], averageWordsPerDictation: 0, fixedWords: [], apps: [])
 
     let days: [Day]
-    let streakDays: Int
-    let outcomes: [Share]
-    let latency: [Share]
     /// Lifetime dictations per model, keyed by `ASRModelKind.preferenceValue`.
     let modelUsage: [String: Int]
     let averageWordsPerDictation: Int
+    /// Delivered dictionary replacements per written form, most first.
+    let fixedWords: [Tally]
+    /// Pasted dictations per app, most first; the tail folds into "Other".
+    let apps: [Tally]
 
-    var bestDay: Day? { days.max { $0.words < $1.words }.flatMap { $0.words > 0 ? $0 : nil } }
-    var chartWordsTotal: Int { days.reduce(0) { $0 + $1.words } }
-    var latencySampleCount: Int { latency.reduce(0) { $0 + $1.count } }
-    var outcomeTotal: Int { outcomes.reduce(0) { $0 + $1.count } }
+    var appTotal: Int { apps.reduce(0) { $0 + $1.count } }
 
     func usage(of kind: ASRModelKind) -> Int { modelUsage[kind.preferenceValue, default: 0] }
 
-    static func make(document: DiagnosticsDocument, now: Date, calendar: Calendar = .current) -> SettingsInsights {
+    /// - Parameters:
+    ///   - corrections: the user's current corrections, used to name hits.
+    ///     Hits for deleted corrections are dropped.
+    ///   - appName: display name for a bundle ID.
+    static func make(
+        document: DiagnosticsDocument,
+        now: Date,
+        calendar: Calendar = .current,
+        corrections: [TranscriptCorrection] = [],
+        appName: (String) -> String = { $0 }
+    ) -> SettingsInsights {
         let byDay = Dictionary(document.dailyBuckets.map { ($0.day, $0.aggregate) }, uniquingKeysWith: { first, _ in first })
         let today = calendar.startOfDay(for: now)
 
@@ -56,66 +62,44 @@ struct SettingsInsights: Equatable {
             )
         }
 
-        var streak = 0
-        var cursor = today
-        if (byDay[dayKey(for: cursor, calendar: calendar)]?.attemptCount ?? 0) == 0,
-           let yesterday = calendar.date(byAdding: .day, value: -1, to: cursor) {
-            cursor = yesterday
-        }
-        while (byDay[dayKey(for: cursor, calendar: calendar)]?.attemptCount ?? 0) > 0 {
-            streak += 1
-            guard let previous = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
-            cursor = previous
-        }
-
         let lifetime = document.lifetime
-        let outcomes = lifetime.outcomes
-        let failed = outcomes.clipboardWriteFailed + outcomes.transcriptPersistenceFailed
-            + outcomes.captureInterrupted + outcomes.transcriptionFailed + outcomes.timedOut
-            + outcomes.warmupBlocked + outcomes.accessibilityDenied
-        let outcomeShares = [
-            Share(id: "Pasted", count: outcomes.eventsPosted, tone: .green),
-            Share(id: "Copied to clipboard", count: outcomes.clipboardUpdated, tone: .blue),
-            Share(id: "Saved to history", count: outcomes.transcriptPersisted, tone: .teal),
-            Share(id: "No speech", count: outcomes.noSpeech + outcomes.emptyAudio, tone: .gray),
-            Share(id: "Cancelled", count: outcomes.cancelled, tone: .yellow),
-            Share(id: "Failed", count: failed, tone: .red)
-        ].filter { $0.count > 0 }
-
-        let latencyShares = latencyHistogram(document.latencySamples.compactMap(\.releaseToTextMs))
-
         let usage = [
             ASRModelKind.parakeet110M.preferenceValue: lifetime.backends.parakeet110M,
             ASRModelKind.parakeetUnified.preferenceValue: lifetime.backends.parakeetUnified
         ]
-
         let average = lifetime.attemptCount > 0 ? lifetime.wordCount / lifetime.attemptCount : 0
+
+        let written = Dictionary(corrections.map { ($0.id.uuidString, $0.written) }, uniquingKeysWith: { first, _ in first })
+        var hitsByWord: [String: Int] = [:]
+        for (id, count) in document.correctionHits where count > 0 {
+            guard let word = written[id], !word.isEmpty else { continue }
+            hitsByWord[word, default: 0] += count
+        }
+        let fixedWords = ranked(hitsByWord).prefix(maxFixedWords)
+
+        var countsByApp: [String: Int] = [:]
+        for (bundleID, count) in document.deliveryApps where count > 0 {
+            countsByApp[appName(bundleID), default: 0] += count
+        }
+        var apps = ranked(countsByApp)
+        if apps.count > maxApps {
+            let other = apps[(maxApps - 1)...].reduce(0) { $0 + $1.count }
+            apps = Array(apps.prefix(maxApps - 1)) + [Tally(id: "Other", count: other)]
+        }
 
         return SettingsInsights(
             days: days,
-            streakDays: streak,
-            outcomes: outcomeShares,
-            latency: latencyShares,
             modelUsage: usage,
-            averageWordsPerDictation: average
+            averageWordsPerDictation: average,
+            fixedWords: Array(fixedWords),
+            apps: apps
         )
     }
 
-    static func latencyHistogram(_ values: [Double]) -> [Share] {
-        let buckets: [(label: String, upperMs: Double, tone: Tone)] = [
-            ("< 0.3 s", 300, .green),
-            ("0.3–0.6 s", 600, .green),
-            ("0.6–1 s", 1_000, .teal),
-            ("1–2 s", 2_000, .yellow),
-            ("2–5 s", 5_000, .orange),
-            ("5 s +", .infinity, .red)
-        ]
-        var counts = Array(repeating: 0, count: buckets.count)
-        for value in values where value.isFinite {
-            let index = buckets.firstIndex { value < $0.upperMs } ?? buckets.count - 1
-            counts[index] += 1
-        }
-        return zip(buckets, counts).map { Share(id: $0.label, count: $1, tone: $0.tone) }
+    private static func ranked(_ counts: [String: Int]) -> [Tally] {
+        counts
+            .map { Tally(id: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.id < $1.id }
     }
 
     /// Daily bucket key (`yyyy-MM-dd` in `calendar`), shared with `DiagnosticsStore`.

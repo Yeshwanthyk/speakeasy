@@ -72,7 +72,6 @@ final class PersistenceFuzzTests: XCTestCase {
             let reparsed = E2ETraceStore.parse(rewritten)
             try fuzzCheck(reparsed.isClean, "rewritten log is not clean")
             try fuzzCheck(reparsed.records == parsed.records, "rewritten log changed records")
-            _ = E2ESummarizer.summarize(parsed.records)
         }
     }
 }

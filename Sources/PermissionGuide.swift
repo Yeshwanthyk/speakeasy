@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// A small floating panel pinned to the System Settings window while the
-/// user grants Accessibility or Input Monitoring. It says what to do and,
+/// user grants Accessibility. It says what to do and,
 /// for list-based grants, offers a Speakeasy tile to drag into the list.
 @MainActor
 final class PermissionGuideController {
@@ -126,7 +126,6 @@ final class PermissionGuideController {
         switch permission {
         case .microphone: return Permissions.microphoneSettingsURL
         case .accessibility: return Permissions.accessibilitySettingsURL
-        case .inputMonitoring: return Permissions.inputMonitoringSettingsURL
         }
     }
 }
@@ -141,8 +140,6 @@ struct PermissionGuideCopy: Equatable {
             return nil
         case .accessibility:
             instruction = "Drag Speakeasy into the Accessibility list, or switch it on"
-        case .inputMonitoring:
-            instruction = "Switch Speakeasy on in Input Monitoring, or drag it in"
         }
     }
 }

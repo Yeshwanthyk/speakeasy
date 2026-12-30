@@ -98,12 +98,11 @@ final class AudioCaptureTests: XCTestCase {
         for _ in 0..<421 {
             try engine.input.emit(frameLength: 16_000)
         }
-        XCTAssertEqual(capture.livePreviewSamples().count, 240_000)
         let result = capture.endRecording()
         XCTAssertGreaterThan(result.samples.count, 16_000 * 60 * 6)
     }
 
-    func testPreviewIncludesPendingBackBufferAndOnlyLastFifteenSeconds() throws {
+    func testRecordingSamplesIncludeLatestCallbackAndLastFifteenSeconds() throws {
         let engine = try makeEngine()
         let capture = try AudioCapture(engine: engine)
         try capture.prepare()
@@ -114,7 +113,8 @@ final class AudioCaptureTests: XCTestCase {
         }
         try engine.input.emit(frameLength: 16_000, value: 0.2)
         try engine.input.emit(frameLength: 1_024, value: 0.3)
-        let preview = capture.livePreviewSamples()
+        let count = capture.recordingSampleCount()
+        let preview = capture.recordingSamples(in: (count - 240_000)..<count)
         XCTAssertEqual(preview.count, 240_000)
         XCTAssertEqual(preview.first, 0.1)
         XCTAssertTrue(preview.contains(0.2))
@@ -555,6 +555,29 @@ final class AudioCaptureTests: XCTestCase {
         wait(for: [recovered], timeout: 1)
         XCTAssertNil(capture.selectedInputDeviceUID())
         XCTAssertEqual(provider.setUIDs, ["usb", "built-in", "usb"])
+    }
+
+    /// Selecting the saved device fires a configuration change before its
+    /// first callback; recovery must rebuild on that device, not the default.
+    func testRecoveryBeforeFirstCallbackKeepsSavedMicrophone() throws {
+        let engine = try makeEngine()
+        let provider = FakeInputDeviceProvider(devices: [
+            MicrophoneDevice(uid: "usb", name: "USB"),
+            MicrophoneDevice(uid: "built-in", name: "Built-in")
+        ], defaultUID: "built-in")
+        let notificationCenter = NotificationCenter()
+        let recovered = expectation(description: "recovered")
+        let capture = try AudioCapture(engine: engine, notificationCenter: notificationCenter,
+            inputDeviceProvider: provider, initialInputDeviceUID: "usb")
+        capture.setEventHandler { event in
+            if event == .recoverySucceeded { recovered.fulfill() }
+        }
+        try capture.prepare()
+        engine.onStart = { try? engine.input.emit(frameLength: 1_024) }
+        notificationCenter.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        wait(for: [recovered], timeout: 1)
+        XCTAssertEqual(provider.setUIDs, ["usb", "usb"])
+        XCTAssertEqual(capture.selectedInputDeviceUID(), "usb")
     }
 
     func testUnavailableSavedMicrophoneCanSelectSystemDefault() throws {

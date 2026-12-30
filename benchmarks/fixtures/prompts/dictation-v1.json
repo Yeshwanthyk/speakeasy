@@ -1,0 +1,29 @@
+{
+  "schema": "speakeasy.prompts.v1",
+  "corpus_id": "speakeasy-dictation-v1",
+  "note": "Lines drawn from real dictation history. Each is read twice: normal voice, then whispered. Terms must survive transcription; distractors are past mishearings that must not appear.",
+  "prompts": [
+    {"id": "s01", "text": "Debug this.", "terms": ["debug"], "distractors": ["deepug"]},
+    {"id": "s02", "text": "Ship it.", "terms": [], "distractors": []},
+    {"id": "s03", "text": "Yes, go ahead.", "terms": [], "distractors": []},
+    {"id": "s04", "text": "Open a pull request.", "terms": ["pull request"], "distractors": []},
+    {"id": "s05", "text": "Run swift test.", "terms": ["swift test"], "distractors": []},
+    {"id": "s06", "text": "Spawn a scout.", "terms": ["scout"], "distractors": []},
+
+    {"id": "m01", "text": "Let's set up a hillclimb for whisper accuracy.", "terms": ["hillclimb", "whisper"], "distractors": ["health climb", "hell climb"]},
+    {"id": "m02", "text": "What is the actual thing that has been hillclimbed at the moment?", "terms": ["hillclimbed"], "distractors": ["hell slimre"]},
+    {"id": "m03", "text": "Debug it and let me know what the fix is.", "terms": ["debug"], "distractors": ["deepug"]},
+    {"id": "m04", "text": "Can you add and connect to the MCP directly from here?", "terms": ["MCP"], "distractors": []},
+    {"id": "m05", "text": "Create the worktrees, then clean them up when we're done.", "terms": ["worktrees"], "distractors": ["work trees"]},
+    {"id": "m06", "text": "Turn on Markup and grab a screenshot of this window.", "terms": ["Markup", "screenshot"], "distractors": []},
+    {"id": "m07", "text": "I'm trying to add a Mac runner, but it keeps giving back an error.", "terms": ["Mac runner"], "distractors": ["macrunner"]},
+    {"id": "m08", "text": "Check the speech gate thresholds and the hallucination filter.", "terms": ["speech gate", "hallucination filter"], "distractors": []},
+
+    {"id": "l01", "text": "So what I want to do is test how softly I need to talk so that it still works really well. I don't want to talk loudly, and I want the technical words like hillclimb, worktree, and debug to come through exactly right every single time.", "terms": ["hillclimb", "worktree", "debug"], "distractors": ["health climb", "deepug"]},
+    {"id": "l02", "text": "I don't care about the notes feature or the merge and push features, the agents can do that. It should make it easy to create the worktrees, destroy them, and then clear them, and most importantly show me what each agent is working on right now.", "terms": ["worktrees", "agents"], "distractors": ["distance them"]},
+    {"id": "l03", "text": "There seems to be a problem with the runner when I try to access it. I'm adding a Mac runner to run builds, but it keeps returning an error, so I'm not sure what is happening. Debug it and tell me the fix before you change anything.", "terms": ["Mac runner", "debug"], "distractors": ["deepug", "macrunner"]},
+    {"id": "l04", "text": "Use the router skill and spawn a scout to read the repo, then have the oracle review the plan. Keep the subagents read only, and do not commit or push until I say so.", "terms": ["router", "scout", "oracle", "subagents", "repo"], "distractors": []},
+    {"id": "l05", "text": "Compare the small Parakeet model against the bigger Parakeet model on my own recordings, measure the word error rate and the latency, and only switch if the bigger one is clearly better without making paste feel slow.", "terms": ["Parakeet", "word error rate", "latency"], "distractors": ["parakeets"]},
+    {"id": "l06", "text": "Let's look at the skills and the dreaming and the curator, and figure out how these components fit together so it's really easy to set up a new skill from the UI.", "terms": ["skills", "curator", "UI"], "distractors": []}
+  ]
+}

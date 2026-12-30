@@ -193,48 +193,6 @@ final class E2ETraceStoreTests: XCTestCase {
         XCTAssertTrue(indices.isSuperset(of: [8, 9]) && indices.isSubset(of: [6, 7, 8, 9]), "got \(indices)")
     }
 
-    // MARK: - Summarizer
-
-    func testSummaryUsesSuccessfulPassesOnly() {
-        let success = makeRecord(outcome: .eventsPosted, succeeded: true, transcriptionMs: 100)
-        let another = makeRecord(outcome: .clipboardUpdated, succeeded: true, transcriptionMs: 300)
-        let failure = makeRecord(outcome: .timedOut, succeeded: false, transcriptionMs: 10_000)
-
-        let summary = E2ESummarizer.summarize([success, another, failure])
-        XCTAssertEqual(summary.totalPasses, 3)
-        XCTAssertEqual(summary.successfulPasses, 2)
-        let transcription = summary.segments.first { $0.name == "transcription" }
-        XCTAssertEqual(transcription?.medianMs, 200, "median over successes only")
-    }
-
-    func testMedianInterpolatesEvenCounts() {
-        XCTAssertEqual(E2ESummarizer.median([3, 1, 2]), 2)
-        XCTAssertEqual(E2ESummarizer.median([4, 1, 3, 2]), 2.5)
-        XCTAssertNil(E2ESummarizer.median([]))
-    }
-
-    func testSummaryOmitsSegmentsMissingFromAllSuccesses() {
-        var record = makeRecord(outcome: .eventsPosted, succeeded: true, transcriptionMs: 5)
-        record = E2ETraceRecord(
-            id: record.id,
-            recordedAt: record.recordedAt,
-            backend: record.backend,
-            outcome: record.outcome,
-            succeeded: record.succeeded,
-            deliveredCharacterCount: record.deliveredCharacterCount,
-            utteranceMs: record.utteranceMs,
-            hotkeyPressToCaptureStartMs: nil,
-            hotkeyReleaseToStopReturnMs: nil,
-            captureStopToTranscriptionStartMs: nil,
-            transcriptionMs: record.transcriptionMs,
-            transcriptionEndToPasteRequestMs: nil,
-            hotkeyReleaseToPasteRequestMs: nil
-        )
-        let summary = E2ESummarizer.summarize([record])
-        XCTAssertFalse(summary.segments.isEmpty)
-        XCTAssertFalse(summary.segments.contains { $0.name == "press_to_capture_start" })
-    }
-
     func testTraceHasStageCountsButNeverTranscriptText() throws {
         var trace = completeTrace()
         trace.stageChanges = [StageChange(stage: "exactCorrections", count: 1)]

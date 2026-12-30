@@ -134,7 +134,7 @@ The engine harness intentionally excludes microphones, Accessibility, paste, and
 
 1. Record one short dictation to establish first-use allocation behavior.
 2. Record 20 identical-duration dictations while collecting Allocations and Time Profiler traces.
-3. Filter stacks to `AudioCapture.consume`, `flushBackBuffer`, `beginRecording`, and `endRecording`.
+3. Filter stacks to `AudioCapture.consume`, `beginRecording`, and `endRecording`.
 4. Confirm the audio callback's p99 duration remains below 5 ms and that stop-to-buffer-return stays bounded for long recordings.
 5. Compare hotkey-to-capture-ready and stop-to-buffer-return separately from engine inference.
 
