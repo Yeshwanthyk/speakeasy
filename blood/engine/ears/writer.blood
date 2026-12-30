@@ -1,0 +1,256 @@
+//! Layers that look at one another's rows (transformers), as Whisper has on both sides and Canary to
+//! write: the sound's rows on one hand, the pieces written so far on the other.
+namespace ears.writer
+
+struct Attention {
+    norm: ears.fast.Norm,
+    q: ears.linear.Linear,
+    k: ears.linear.Linear,
+    v: ears.linear.Linear,
+    out: ears.linear.Linear,
+}
+
+/// One layer. `cross`: how a layer that writes looks at the sound.
+pub struct Block {
+    own: Attention,
+    cross: Vec<Attention>,
+    norm: ears.fast.Norm,
+    up: ears.linear.Linear,
+    down: ears.linear.Linear,
+    /// What is below zero is dropped between the two, rather than bent (GELU).
+    relu: bool,
+}
+
+struct Found { block: Vec<Block>, wrong: str }
+
+/// Keys and values a layer has seen: rows of d.
+pub struct Seen { k: Vec<f32>, v: Vec<f32> }
+
+/// Every row looks at every row, in the encoder.
+fn Attention.all(s: Attention, mut x: [f32], t: u64, d: u64, heads: u64) needs { std.tasks.Tasks } {
+    let e = d / heads
+    let y = Vec.filled<f32>(t * 3 * d, 0.0)
+    let was = x[..]
+    let b = ears.par.block(t, 3 * t * d * d)
+    std.tasks.par_for_chunks_mut(mut y, b * 3 * d, { c: u64, mut o: [f32] => {
+        let r = o.len() / (3 * d)
+        let a = was[c * b * d..(c * b + r) * d].to_vec()
+        s.norm.run(mut a)
+        let (q, k, v) = (s.q.here(a, r), s.k.here(a, r), s.v.here(a, r))
+        for i in 0..r {
+            ears.num.put(mut o[i * 3 * d..(i * 3 + 1) * d], q[i * d..(i + 1) * d])
+            ears.num.put(mut o[(i * 3 + 1) * d..(i * 3 + 2) * d], k[i * d..(i + 1) * d])
+            ears.num.put(mut o[(i * 3 + 2) * d..(i * 3 + 3) * d], v[i * d..(i + 1) * d])
+        }
+    } })
+    let seen = Vec.filled<f32>(t * d, 0.0)
+    let less = 1.0 / e.to_f32().sqrt()
+    std.tasks.par_for_chunks_mut(mut seen, t * e, { h: u64, mut o: [f32] => {
+        let keys = ears.linear.Packed.from_rows_at(y, 3 * d, d + h * e, t, e)
+        let vals = ears.linear.Packed.from_cols_at(y, 3 * d, 2 * d + h * e, t, e)
+        // a few rows at a time: all of them would not fit in the cache
+        let i: u64 = 0
+        while i < t {
+            let r = std.num.min(t - i, 32)
+            let q = Vec.with_capacity<f32>(r * e)
+            for j in i..i + r { ears.num.append(mut q, y[j * 3 * d + h * e..j * 3 * d + (h + 1) * e]) }
+            ears.num.scale(mut q, less)
+            let a = keys.times(q, r, [])
+            for j in 0..r { ears.num.softmax(mut a[j * t..(j + 1) * t]) }
+            vals.run(a, r, [], mut o[i * e..(i + r) * e])
+            i += r
+        }
+    } })
+    let b = ears.par.block(t, t * d * d)
+    std.tasks.par_for_chunks_mut(mut x, b * d, { c: u64, mut o: [f32] => {
+        let r = o.len() / d
+        let a = Vec.with_capacity<f32>(r * d)
+        for i in c * b..c * b + r { for h in 0..heads { ears.num.append(mut a, seen[(h * t + i) * e..(h * t + i + 1) * e]) } }
+        ears.num.add(mut o, s.out.here(a, r))
+    } })
+}
+
+/// The row `x` looks at all the rows seen.
+fn Attention.one(s: Attention, mut x: [f32], q: [f32], seen: Seen, heads: u64) needs { std.tasks.Tasks } {
+    let d = x.len()
+    let e = d / heads
+    let n = seen.k.len() / d
+    let less = 1.0 / e.to_f32().sqrt()
+    let out = Vec.filled<f32>(d, 0.0)
+    let a = Vec.filled<f32>(n, 0.0)
+    for h in 0..heads {
+        for i in 0..n { a[i] = less * ears.num.dot(q[h * e..(h + 1) * e], seen.k[i * d + h * e..i * d + (h + 1) * e]) }
+        ears.num.softmax(mut a)
+        for i in 0..n { ears.num.axpy1(mut out[h * e..(h + 1) * e], a[i], seen.v[i * d + h * e..i * d + (h + 1) * e]) }
+    }
+    ears.num.add(mut x, s.out.apply_one(out))
+}
+
+/// The same over the whole of the sound.
+fn Attention.look(s: Attention, mut x: [f32], q: [f32], seen: Whole) needs { std.tasks.Tasks } {
+    let e = x.len() / seen.k.len()
+    let less = 1.0 / e.to_f32().sqrt()
+    let out = Vec.with_capacity<f32>(x.len())
+    for h in 0..seen.k.len() {
+        let a = seen.k[h].times(q[h * e..(h + 1) * e], 1, [])
+        ears.num.scale(mut a, less)
+        ears.num.softmax(mut a)
+        ears.num.append(mut out, seen.v[h].times(a, 1, []))
+    }
+    ears.num.add(mut x, s.out.apply_one(out))
+}
+
+fn Block.think(s: Block, mut x: [f32], t: u64, d: u64) needs { std.tasks.Tasks } {
+    if t == 1 {
+        let y = x.to_vec()
+        s.norm.run(mut y)
+        let z = s.up.apply_one(y)
+        if s.relu { ears.fast.relu(mut z) } else { ears.num.gelu(mut z) }
+        ears.num.add(mut x, s.down.apply_one(z))
+        return
+    }
+    let b = ears.par.block(t, 2 * t * d * s.up.n())
+    std.tasks.par_for_chunks_mut(mut x, b * d, { _: u64, mut o: [f32] => {
+        let r = o.len() / d
+        let y = o.to_vec()
+        s.norm.run(mut y)
+        let z = s.up.here(y, r)
+        if s.relu { ears.fast.relu(mut z) } else { ears.num.gelu(mut z) }
+        ears.num.add(mut o, s.down.here(z, r))
+    } })
+}
+
+/// The layers that write.
+pub struct Writer { blocks: Vec<Block>, last: ears.fast.Norm, heads: u64 }
+
+/// What a writer has before it for one hearing: the sound, and what it wrote itself, layer by layer.
+pub struct Desk { sound: Vec<Whole>, own: Vec<Seen> }
+
+/// Keys and values that will not change, head by head, ready to be multiplied.
+struct Whole { k: Vec<ears.linear.Packed>, v: Vec<ears.linear.Packed> }
+
+/// `rows`: the sound, `t` rows of d.
+pub fn Writer.sit(m: Writer, rows: [f32], t: u64) -> Desk needs { std.tasks.Tasks } {
+    let sound: Vec<Whole> = []
+    let own: Vec<Seen> = []
+    for l in m.blocks {
+        let (k, v) = (l.cross[0].k.apply(rows, t), l.cross[0].v.apply(rows, t))
+        let d = k.len() / t
+        let e = d / m.heads
+        let w = Whole { k: Vec.new(), v: Vec.new() }
+        for h in 0..m.heads {
+            w.k.push(ears.linear.Packed.from_rows_at(k, d, h * e, t, e))
+            w.v.push(ears.linear.Packed.from_cols_at(v, d, h * e, t, e))
+        }
+        sound.push(w)
+        own.push(Seen { k: Vec.new(), v: Vec.new() })
+    }
+    Desk { sound, own }
+}
+
+/// Its thoughts after one more piece, whose row (with its place in it) is `x`.
+pub fn Writer.step(m: Writer, mut desk: Desk, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let d = x.len()
+    let x = x.to_vec()
+    for l in 0..m.blocks.len() {
+        let s = m.blocks[l]
+        let y = x.clone()
+        s.own.norm.run(mut y)
+        ears.num.append(mut desk.own[l].k, s.own.k.apply_one(y))
+        ears.num.append(mut desk.own[l].v, s.own.v.apply_one(y))
+        s.own.one(mut x, s.own.q.apply_one(y), desk.own[l], m.heads)
+        let y = x.clone()
+        s.cross[0].norm.run(mut y)
+        s.cross[0].look(mut x, s.cross[0].q.apply_one(y), desk.sound[l])
+        s.think(mut x, 1, d)
+    }
+    m.last.run(mut x)
+    x
+}
+
+/// How long a run at the end is said four times over, 0 for none.
+fn turns(said: [u64]) -> u64 {
+    let n = said.len()
+    for run in 1..n / 4 + 1 {
+        let same = true
+        for i in n - 3 * run..n { if said[i] != said[i - run] { same = false } }
+        if same && run * 4 >= 8 { return run }
+    }
+    0
+}
+
+/// Were the last 8 pieces already said, one after the other as now?
+pub fn again(said: [u64]) -> bool {
+    let n = said.len()
+    if n < 16 { return false }
+    for from in 0..n - 15 {
+        let same = true
+        for i in 0u64..8 { if said[from + i] != said[n - 8 + i] { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+pub fn looping(said: [u64]) -> bool { turns(said) > 0 }
+
+pub fn unlooped(said: [u64]) -> Vec<u64> {
+    let run = turns(said)
+    said[..said.len() - 3 * run].to_vec()
+}
+
+fn Attention.load(g: ears.gguf.Gguf, b: [u8], norm: str, k: str, end: str, d: u64) -> Attention fails { ears.tensors.Wrong } {
+    Attention {
+        norm: ears.fast.Norm.load(g, b, norm, d)?,
+        q: g.linear(b, "$k.q", d, d)?,
+        k: g.linear(b, "$k.k", d, d)?,
+        v: g.linear(b, "$k.v", d, d)?,
+        out: g.linear(b, "$k.$end", d, d)?,
+    }
+}
+
+/// How a file names the parts of a layer.
+pub struct Names { pub own_norm: str, pub own: str, pub cross_norm: str, pub cross: str, pub out: str, pub norm: str, pub up: str, pub down: str }
+
+fn Block.load(g: ears.gguf.Gguf, b: [u8], k: str, n: Names, d: u64, wide: u64, relu: bool) -> Block fails { ears.tensors.Wrong } {
+    let cross: Vec<Attention> = []
+    if n.cross != "" { cross.push(Attention.load(g, b, "$k.${n.cross_norm}", "$k.${n.cross}", n.out, d)?) }
+    Block {
+        own: Attention.load(g, b, "$k.${n.own_norm}", "$k.${n.own}", n.out, d)?,
+        cross,
+        norm: ears.fast.Norm.load(g, b, "$k.${n.norm}", d)?,
+        up: g.linear(b, "$k.${n.up}", wide, d)?,
+        down: g.linear(b, "$k.${n.down}", d, wide)?,
+        relu,
+    }
+}
+
+fn found(g: ears.gguf.Gguf, b: [u8], k: str, n: Names, d: u64, wide: u64, relu: bool) -> Found {
+    let x = Block.load(g, b, k, n, d, wide, relu) catch { e => return Found { block: Vec.new(), wrong: e.why } }
+    Found { block: [x], wrong: "" }
+}
+
+/// Layers `k`.0, `k`.1 and so on, whose settings start with `s`.
+pub fn blocks(g: ears.gguf.Gguf, b: [u8], k: str, s: str, n: Names, d: u64, wide: u64, relu: bool) -> Vec<Block> needs { std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let which: Vec<str> = []
+    for l in 0..g.setting("$s.n_layers", 1, 128)? { which.push("$k.$l") }
+    let read = std.tasks.par_map_dynamic(which, 1) { k => found(g, b, k, n, d, wide, relu) }
+    let out: Vec<Block> = []
+    for i in 0..read.len() {
+        if read[i].wrong != "" { fail ears.tensors.Wrong { why: read[i].wrong.clone() } }
+        out.append_move(std.mem.take(mut read[i].block))
+    }
+    out
+}
+
+/// The writer whose settings start with `s`, its layers at `k` and its last norm at `last`.
+pub fn Writer.load(g: ears.gguf.Gguf, b: [u8], k: str, s: str, last: str, n: Names, d: u64, wide: u64, relu: bool) -> Writer needs { std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let heads = g.setting("$s.n_heads", 1, 64)?
+    if d % heads != 0 { fail ears.tensors.shape() }
+    Writer { blocks: blocks(g, b, k, s, n, d, wide, relu)?, last: ears.fast.Norm.load(g, b, last, d)?, heads }
+}
+
+/// The whole of a layer that hears.
+pub fn Block.hear(s: Block, mut x: [f32], t: u64, d: u64, heads: u64) needs { std.tasks.Tasks } {
+    s.own.all(mut x, t, d, heads)
+    s.think(mut x, t, d)
+}

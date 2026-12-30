@@ -148,7 +148,7 @@ private struct ModelStep: View {
         VStack(spacing: OnboardingMetrics.sectionGap) {
             OnboardingHeading(
                 title: "Pick a speech model",
-                lead: "Both run entirely on this Mac. You can switch any time in Settings."
+                lead: "They all run entirely on this Mac. You can switch any time in Settings."
             )
             VStack(spacing: 10) {
                 ForEach(ASRModelKind.allCases, id: \.self) { kind in

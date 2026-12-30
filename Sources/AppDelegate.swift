@@ -137,6 +137,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     canChangeDictationShortcut: { [weak coordinator] in
                         coordinator?.canChangeDictationShortcut() ?? false
                     },
+                    toggleDictation: { [weak coordinator] in
+                        coordinator?.toggleRecording()
+                    },
+                    isModelInstalled: { ModelPathResolver.hasModelFile(kind: $0) },
                     cancelDictation: { [weak coordinator] in
                         coordinator?.handle(.cancel)
                     },
@@ -176,6 +180,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
                 feedback.setPresenter { [weak menuBarController] event in
                     menuBarController?.showFeedback(event)
+                }
+                coordinator.onRecordingChange = { [weak menuBarController] recording in
+                    menuBarController?.showRecordingIcon(recording)
                 }
                 menuBarController.openSetupGuide = { [weak self] in self?.showOnboarding() }
                 menuBarController.meetingController = meetingController

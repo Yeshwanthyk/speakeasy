@@ -62,6 +62,34 @@ final class AudioCaptureTests: XCTestCase {
         XCTAssertEqual(engine.input.removeTapCount, 1)
     }
 
+    /// A steadily rising signal must stay rising: the sample-rate converter
+    /// once received blocks twice, which repeated short stretches of audio.
+    func testResamplingNeverRepeatsAudio() throws {
+        let engine = try makeEngine(sampleRate: 48_000)
+        let capture = try AudioCapture(engine: engine)
+        try capture.prepare()
+        let format = try makeFormat(sampleRate: 48_000)
+        let block = 512
+        let blocks = 400
+        var received: [Float] = []
+        capture.setSampleObserver { received.append(contentsOf: $0) }
+
+        for index in 0..<blocks {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(block)))
+            buffer.frameLength = AVAudioFrameCount(block)
+            let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+            for frame in 0..<block {
+                channel[frame] = Float(index * block + frame) / Float(blocks * block)
+            }
+            engine.input.emit(buffer)
+        }
+
+        XCTAssertEqual(received.count, blocks * block / 3, accuracy: 32)
+        // Skip the converter's ripple at the very start.
+        let steady = received.dropFirst(200)
+        XCTAssertTrue(zip(steady, steady.dropFirst()).allSatisfy { $0 <= $1 + 0.000_01 })
+    }
+
     func testLimitReachedDuringGraceSignalsStopWait() throws {
         let engine = try makeEngine()
         let awaitingGrace = expectation(description: "awaiting grace")
@@ -901,6 +929,10 @@ private final class FakeAudioInputNode: AudioInputNodeProtocol {
 
         let time = AVAudioTime(sampleTime: 0, atRate: format.sampleRate)
         tapBlock?(buffer, time)
+    }
+
+    func emit(_ buffer: AVAudioPCMBuffer) {
+        tapBlock?(buffer, AVAudioTime(sampleTime: 0, atRate: format.sampleRate))
     }
 }
 

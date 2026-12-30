@@ -1,0 +1,136 @@
+//! What to show while somebody speaks: words that stop changing under the reader's eyes.
+namespace ears.voice
+
+pub const RATE: u64 = 16000
+
+/// A file's bytes, unpacked if its name ends with .gz (256 MB at most).
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { ears.tensors.Wrong } {
+    let b = std.sys.Fs.read(path) catch { _ => fail ears.tensors.Wrong { why: "$path: cannot be read" } }
+    if !path.ends_with(".gz") { return b }
+    std.compress.gzip.decompress(b, 256 << 20) catch { _ => fail ears.tensors.Wrong { why: "$path: not a gzip file" } }
+}
+
+/// The recognizer in file `asr`, and the voice detector.
+pub fn models(asr: str, vad: [u8]) -> ears.session.Models needs { std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let b = read(asr)?
+    let m = ears.model.Model.load(b) catch { e => fail ears.tensors.Wrong { why: "$asr: ${e.why}" } }
+    // macOS keeps the memory of the file, as large as the model, unless it is asked for
+    let _ = std.mem.trim_heap()
+    ears.session.Models { asr: m, vad: ears.vad.Vad.from_onnx(vad)? }
+}
+
+fn base(code: str) -> str {
+    let end: u64 = 0
+    while end < code.len() && code.byte(end) != 45 && code.byte(end) != 95 { end += 1 }
+    std.text.lower(code[..end])
+}
+
+/// The language of the file that `code` means: the same, or else one with the same beginning
+/// ("pt" for "pt-BR").
+pub fn language_of(m: ears.session.Models, code: str) -> Option<u64> {
+    let all = m.asr.langs
+    for i in 0..all.len() { if std.text.eq_ignore_ascii_case(all[i].code, code) { return .Some(i) } }
+    for i in 0..all.len() { if base(all[i].code) == base(code) { return .Some(i) } }
+    .None
+}
+
+/// Words as they come, held back until two hearings agree on them.
+pub struct Voice {
+    session: ears.session.Session,
+    sure: Vec<ears.session.Said>,
+    last: Vec<ears.session.Said>,
+    pub shown: Vec<ears.session.Said>,
+}
+
+pub fn Voice.new(m: ears.session.Models, language: u64) -> Voice {
+    Voice { session: ears.session.Session.new(m, [language]), sure: Vec.new(), last: Vec.new(), shown: Vec.new() }
+}
+
+/// A voice whose words are only wanted at the end, all at once: less work while it speaks, and a
+/// shorter wait after it. `shown` stays behind until then.
+pub fn Voice.silent(m: ears.session.Models, language: u64) -> Voice {
+    Voice { session: ears.session.Session.silent(m, [language]), sure: Vec.new(), last: Vec.new(), shown: Vec.new() }
+}
+
+/// More sound (16 kHz). True: the words to show have changed.
+pub fn Voice.hear(mut v: Voice, m: ears.session.Models, sound: [f32]) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+    let was = v.words()
+    let all = v.session.push(m, sound)
+    v.take(all)
+    v.words() != was
+}
+
+/// Nothing more will be said: every word heard is shown. True: that changed something.
+pub fn Voice.end(mut v: Voice, m: ears.session.Models) -> bool needs { std.tasks.Tasks, std.sys.Clock } {
+    let was = v.words()
+    let all = v.session.finish(m)
+    v.take(all)
+    v.shown = v.sure.clone()
+    v.words() != was
+}
+
+fn alike(a: str, b: str) -> bool { ears.text.norm(a) == ears.text.norm(b) }
+
+fn Voice.take(mut v: Voice, all: [ears.session.Event]) {
+    for e in all {
+        let now = v.sure.clone()
+        match e {
+            .Settled(ws) => {
+                now.append_cloned(ws)
+                v.sure = now.clone()
+            }
+            .Open(a, b) => {
+                now.append_cloned(a)
+                now.append_cloned(b)
+            }
+            .Language(_) => continue,
+            .Turn(_) => continue,
+        }
+        let twice: u64 = 0
+        while twice < now.len() && twice < v.last.len() && alike(now[twice].text, v.last[twice].text) { twice += 1 }
+        if twice < v.sure.len() { twice = v.sure.len() }
+        // a word shown is never taken away, only replaced
+        if twice >= v.shown.len() { v.shown = now[..twice].to_vec() }
+        v.last = now
+    }
+}
+
+/// The words to show, as one text.
+pub fn Voice.words(v: Voice) -> str {
+    let out = ""
+    for w in v.shown {
+        if !w.join && out.len() > 0 { out.push(" ") }
+        out.push(w.text)
+    }
+    out
+}
+
+/// Two bytes of sound, as WAV files write them.
+pub fn sample(b: [u8], at: u64) -> f32 {
+    let v = b[at].to_i32() + 256 * b[at + 1].to_i32()
+    (if v > 32767 { v - 65536 } else { v }).to_f32() / 32768.0
+}
+
+/// The sound of a WAV file: one channel of 16 bits, 16,000 samples a second.
+pub fn sound(path: str) -> Vec<f32> needs { std.sys.Fs } fails { ears.tensors.Wrong } {
+    let b = read(path)?
+    let wrong = "$path: not a WAV file of one channel, 16 bits and 16,000 samples a second"
+    // RIFF....WAVE, then parts: a name, a length, that many bytes
+    if b.len() < 12 || ears.tensors.u32_at(b, 0) != 0x46464952 || ears.tensors.u32_at(b, 8) != 0x45564157 { fail ears.tensors.Wrong { why: wrong } }
+    let at: u64 = 12
+    let good = false
+    while at + 8 <= b.len() {
+        let name = ears.tensors.u32_at(b, at)
+        let end = std.num.min(at + 8 + ears.tensors.u32_at(b, at + 4).to_u64(), b.len())
+        if name == 0x20746d66 && end - at >= 24 {
+            good = b[at + 8] == 1 && b[at + 10] == 1 && ears.tensors.u32_at(b, at + 12) == 16000 && b[at + 22] == 16
+        }
+        if name == 0x61746164 && good {
+            let x = Vec.with_capacity<f32>((end - at - 8) / 2)
+            for i in 0..(end - at - 8) / 2 { x.push(sample(b, at + 8 + 2 * i)) }
+            return x
+        }
+        at = end + end % 2
+    }
+    fail ears.tensors.Wrong { why: wrong }
+}

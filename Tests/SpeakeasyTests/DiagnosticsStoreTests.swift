@@ -207,9 +207,13 @@ final class DiagnosticsStoreTests: XCTestCase {
         var counters = BackendCounters()
         counters.increment("parakeet-tdt-ctc-110m")
         counters.increment("parakeet-unified-en")
+        counters.increment("cohere-transcribe-2.0-nano")
+        counters.increment("tinyasr-en")
         counters.increment("nemotron")
         XCTAssertEqual(counters.parakeet110M, 1)
         XCTAssertEqual(counters.parakeetUnified, 1)
+        XCTAssertEqual(counters.cohereNano, 1)
+        XCTAssertEqual(counters.tinyASR, 1)
         XCTAssertEqual(counters.unknown, 1)
     }
 

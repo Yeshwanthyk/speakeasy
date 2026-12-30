@@ -1,0 +1,336 @@
+//! The larger model (`ears.fast`) in use: whole files, and voices that go on.
+namespace ears.large
+
+/// 40 ms, as the rest of the engine counts.
+const FRAME: u64 = 640
+/// Up to 30 s are heard at once.
+const ONCE: u64 = 750
+/// What is heard after a piece of a longer voice, for its last word (1.5 s). Nothing is heard ahead of
+/// it: this model leaves out more words when it starts with the end of something else.
+const AFTER: u64 = 38
+/// What is heard before a piece, when it is silence.
+const LEAD: u64 = 12
+/// Silence put before every piece (half a second). Without it, a voice that starts at once loses its
+/// first word, and the model may slip from one language into another.
+const HUSH: u64 = 12
+/// When the voice detector says that a voice starts, and that it ends.
+const HIGH: f32 = 0.5
+const LOW: f32 = 0.35
+
+/// What a file can hold.
+enum Kind {
+    Fast(ears.fast.Fast)
+    Whisper(ears.whisper.Whisper)
+    Canary(ears.canary.Canary)
+    Cohere(ears.cohere.Cohere)
+}
+
+pub struct Large {
+    kind: Kind,
+    /// The voice detector, by itself.
+    vad: Vec<ears.vad.Vad>,
+    /// The language to write ("fr"), or "" for the model to tell. Parakeet always tells by itself; Canary
+    /// never does, and must be given it.
+    pub language: str,
+}
+
+/// The model in the file `path` (GGUF, or a `ggml-<model>.bin` of whisper.cpp), whichever it is, and the voice detector. The file is looked at
+/// where it is rather than copied.
+pub fn open(path: str, vad: [u8]) -> Large needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    open_on(path, vad, true)?
+}
+
+/// The same; `card`: on the graphics card when there is one and the model can use it.
+pub fn open_on(path: str, vad: [u8], card: bool) -> Large needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let m = opened(path, vad, card)?
+    // only now is all that reading took given up
+    let _ = std.mem.trim_heap()
+    m
+}
+
+fn opened(path: str, vad: [u8], card: bool) -> Large needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { _ => fail ears.tensors.Wrong { why: "$path: cannot be read" } }
+    let parts = std.tasks.par_map_dynamic([true, false], 1) { listens => if listens { detector(vad) } else { one(file.view_of(), if card { path } else { "" }) } }
+    file.close() catch { _ => {} }
+    // taken out rather than matched, which would copy it all
+    let vad = parts[0].vad.pop() catch { _ => fail ears.tensors.Wrong { why: parts[0].wrong.clone() } }
+    let kind = parts[1].kind.pop() catch { _ => fail ears.tensors.Wrong { why: "$path: ${parts[1].wrong}" } }
+    Large { kind, vad: [vad], language: "" }
+}
+
+struct Read { kind: Vec<Kind>, vad: Vec<ears.vad.Vad>, wrong: str }
+
+fn detector(b: [u8]) -> Read {
+    let v = ears.vad.Vad.from_onnx(b) catch { e => return Read { kind: Vec.new(), vad: Vec.new(), wrong: e.why } }
+    Read { kind: Vec.new(), vad: [v], wrong: "" }
+}
+
+fn one(b: [u8], path: str) -> Read needs { ears.card.Cards, std.tasks.Tasks } {
+    let k = load(b, path) catch { e => return Read { kind: Vec.new(), vad: Vec.new(), wrong: e.why } }
+    Read { kind: [k], vad: Vec.new(), wrong: "" }
+}
+
+fn load(b: [u8], path: str) -> Kind needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let g = if ears.ggml.known(b) { ears.ggml.parse(b)? } else { ears.gguf.Gguf.parse(b)? }
+    g.path = path.clone()
+    let name = g.word("general.architecture", "")
+    if name.starts_with("parakeet") { return .Fast(ears.fast.Fast.load(g, b)?) }
+    if name == "whisper" { return .Whisper(ears.whisper.Whisper.load(g, b)?) }
+    if name == "canary" { return .Canary(ears.canary.Canary.load(g, b)?) }
+    if name == "cohere_v2" { return .Cohere(ears.cohere.Cohere.load(g, b)?) }
+    fail ears.tensors.Wrong { why: "model file: $name is not a model known here" }
+}
+
+/// Why its encoder is not on the graphics card, "" when it is.
+pub fn Large.away(m: Large) -> str {
+    if m.kind is .Fast(f) { return f.ear.away.clone() }
+    if m.kind is .Whisper(w) { return w.away.clone() }
+    if m.kind is .Canary(c) { return c.ear.away.clone() }
+    if m.kind is .Cohere(c) { return c.ear.away.clone() }
+    ""
+}
+
+/// Runs everything once on `still`, whatever is in it.
+pub fn Large.warm(m: Large, still: [f32]) needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let _ = ears.whole.voiced(m.vad[0], HIGH, LOW, still)
+    let _ = m.piece(still, 0, still.len() / FRAME, still.len() / FRAME)
+    m.all_heard()?
+}
+
+/// Fails when the graphics card gave up on a part of what it was given: its words are missing.
+fn Large.all_heard(m: Large) fails { ears.tensors.Wrong } {
+    let lost = match m.kind {
+        .Fast(f) => f.ear.card.len() > 0 && f.ear.card[0].gave_up()
+        .Whisper(w) => w.card.len() > 0 && w.card[0].gave_up()
+        .Canary(c) => c.ear.card.len() > 0 && c.ear.card[0].gave_up()
+        .Cohere(c) => c.ear.card.len() > 0 && c.ear.card[0].gave_up()
+    }
+    if lost { fail ears.tensors.Wrong { why: "the graphics card gave up" } }
+}
+
+/// Gives up what it holds on the graphics card; the model is not used again.
+pub fn Large.free(move m: Large) needs { ears.card.Cards } {
+    let cards = match move m.kind {
+        .Fast(f) => f.ear.card
+        .Whisper(w) => w.card
+        .Canary(c) => c.ear.card
+        .Cohere(c) => c.ear.card
+    }
+    for c in mut cards { ears.card.Cards.free(mut c) }
+}
+
+/// Must `language` be given?
+pub fn Large.must_be_told(m: Large) -> bool { m.kind is .Canary(_) }
+
+/// What is said in `x` (16 kHz), in any of the model's languages.
+pub fn Large.words(m: Large, x: [f32]) -> str needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let words = m.heard(x).words
+    m.all_heard()?
+    words
+}
+
+/// `language`: the one of most of the words ("fr"), or "" when the model does not say.
+pub struct Heard { pub words: str, pub language: str }
+
+/// The same, and in which language.
+pub fn Large.heard(m: Large, x: [f32]) -> Heard needs { ears.card.Cards, std.tasks.Tasks } {
+    let ws = if m.kind is .Whisper(w) && w.together() && x.len() / FRAME > ONCE { m.all_written(x) } else { m.said(x, ears.whole.voiced(m.vad[0], HIGH, LOW, x)) }
+    Heard { words: text(ws), language: tongue(ws) }
+}
+
+fn tongue(words: [ears.text.Word]) -> str {
+    let best = ""
+    let most: u64 = 0
+    for w in words {
+        if w.language == "" { continue }
+        let n: u64 = 0
+        for v in words { if v.language == w.language { n += v.w.len() } }
+        if n > most { most = n; best = w.language.clone() }
+    }
+    best
+}
+
+fn text(words: [ears.text.Word]) -> str {
+    let out = ""
+    for w in words {
+        if out.len() > 0 { out.push(" ") }
+        out.push(w.w)
+    }
+    out
+}
+
+/// Frame `a`, or up to half a second sooner when nothing is said there: a word that starts softly is
+/// under way before the voice detector says so.
+fn early(speech: [bool], a: u64) -> u64 {
+    let k = a
+    while k > 0 && a - k < LEAD && !speech[k - 1] { k -= 1 }
+    k
+}
+
+/// The words of `x`, where the frames of `speech` hold a voice.
+fn Large.said(m: Large, x: [f32], speech: [bool]) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
+    let last = speech.len()
+    while last > 0 && !speech[last - 1] { last -= 1 }
+    let first: Vec<ears.text.Word> = []
+    if last == 0 { return first }
+    if speech.len() <= ONCE { first = m.piece(x, 0, speech.len(), last) } else {
+        let cuts = ears.whole.pieces(speech, std.tasks.Tasks.width())
+        let heard = std.tasks.par_map_dynamic(cuts, 1) { c => m.piece(x, early(speech, c.0), c.1, last) }
+        for ws in heard { for w in ws { first.push(w.clone()) } }
+    }
+    let holes = ears.whole.skipped(first, speech)
+    let found = std.tasks.par_map_dynamic(holes, 1) { h => m.piece(x, h.1, h.2, last) }
+    ears.whole.filled(first, holes, found)
+}
+
+/// The words from frame `a` to `b`.
+fn Large.piece(m: Large, x: [f32], a: u64, b: u64, last: u64) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
+    // the model is used where it is: a `let` of it would copy it all
+    if m.kind is .Fast(f) { timed(f, x, a, b, last) } else { m.written(x, a, b) }
+}
+
+/// With a model that says when. A word belongs where it starts.
+fn timed(m: ears.fast.Fast, x: [f32], a: u64, b: u64, last: u64) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
+    let to = std.num.min(b + AFTER, x.len() / FRAME)
+    let sound = Vec.filled<f32>(HUSH * FRAME, 0.0)
+    ears.num.append(mut sound, x[a * FRAME..to * FRAME])
+    let heard = m.hear(sound)
+    for i in 0..heard.len() { heard[i].frame = std.num.max(a + heard[i].frame * 2, HUSH) - HUSH }
+    let out: Vec<ears.text.Word> = []
+    for w in ears.text.spelled(m.pieces, heard, 0.0, false) {
+        if w.t * 25.0 + 0.5 < b.to_f64() || b >= last { out.push(w.clone()) }
+    }
+    out
+}
+
+/// The words of a long `x`, by a model that writes many pieces at a time.
+fn Large.all_written(m: Large, x: [f32]) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
+    let out: Vec<ears.text.Word> = []
+    let line = ears.line.Line.new(x, ears.line.Look { high: HIGH, low: LOW, lead: LEAD })
+    let said = if m.kind is .Whisper(w) { w.hear_all(x, mut line, m.vad, m.language) } else { return out }
+    for i in 0..said.len() {
+        if said[i].text == "" { continue }
+        let (a, b) = line.cuts[i]
+        out.push(ears.text.Word { w: said[i].text.clone(), t: a.to_f64() / 25.0, te: b.to_f64() / 25.0, tw: b.to_f64() / 25.0, ts: Vec.new(), join: false, language: said[i].language.clone() })
+    }
+    out
+}
+
+/// The same for a model that does not say when: all its words, over the piece from end to end.
+fn Large.written(m: Large, x: [f32], a: u64, b: u64) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
+    let out: Vec<ears.text.Word> = []
+    let sound = x[a * FRAME..std.num.min(b, x.len() / FRAME) * FRAME]
+    let said = if m.kind is .Whisper(w) { w.hear(sound, m.language) } else if m.kind is .Canary(c) {
+        ears.whisper.Said { text: c.hear(sound, m.language), language: "" }
+    } else if m.kind is .Cohere(c) { ears.whisper.Said { text: c.hear(sound, m.language), language: "" } } else { return out }
+    if said.text == "" { return out }
+    out.push(ears.text.Word { w: said.text, t: a.to_f64() / 25.0, te: b.to_f64() / 25.0, tw: b.to_f64() / 25.0, ts: Vec.new(), join: false, language: said.language })
+    out
+}
+
+/// A pause this long (0.35 s, in steps of the voice detector) is a time to hear what was said.
+const PAUSE: u64 = 11
+/// What was heard is settled at a pause once it lasts 8 s, and at its last words but a few after 20 s
+/// without a pause.
+const SETTLED: u64 = 250
+const ENDLESS: u64 = 625
+const LONG: u64 = 62
+
+/// A voice that goes on. It is heard at its pauses, so that little is left to hear when it stops.
+pub struct Voice {
+    /// What is not settled yet, and how much of it the voice detector has been through, in its steps.
+    sound: Vec<f32>,
+    speech: Vec<bool>,
+    vad: ears.vad.State,
+    quiet: u64,
+    /// Settled words, then those of the last hearing.
+    done: str,
+    open: str,
+    /// A voice was found since the last hearing.
+    fresh: bool,
+    /// The language last heard ("fr"), or "" when the model does not say.
+    pub language: str,
+}
+
+pub fn Voice.new() -> Voice {
+    Voice { sound: Vec.new(), speech: Vec.new(), vad: ears.vad.State.new(), quiet: 0, done: "", open: "", fresh: false, language: "" }
+}
+
+/// More sound (16 kHz). True: there are other words.
+pub fn Voice.hear(mut v: Voice, m: Large, sound: [f32]) -> bool needs { ears.card.Cards, std.tasks.Tasks } {
+    let step = ears.vad.CHUNK
+    let changed = false
+    ears.num.append(mut v.sound, sound)
+    while (v.speech.len() + 1) * step <= v.sound.len() {
+        let at = v.speech.len() * step
+        let p = m.vad[0].chunk(mut v.vad, v.sound[at..at + step])
+        let on = p > HIGH || v.speech.len() > 0 && v.quiet == 0 && p > LOW
+        v.speech.push(on)
+        v.quiet = if on { 0 } else { v.quiet + 1 }
+        v.fresh = v.fresh || on
+        if v.fresh && v.quiet >= PAUSE {
+            v.listen(m)
+            changed = true
+            if v.speech.len() >= SETTLED { v.settle(v.speech.len()) }
+        } else if v.speech.len() >= ENDLESS {
+            v.cut(m)
+            changed = true
+        } else if !v.fresh && v.quiet >= LONG && v.speech.len() > 2 * LONG {
+            // a long silence: only its last second is worth keeping
+            v.settle(v.speech.len() - LONG / 2)
+        }
+    }
+    changed
+}
+
+/// Nothing more will be said.
+pub fn Voice.end(mut v: Voice, m: Large) needs { ears.card.Cards, std.tasks.Tasks } { if v.fresh { v.listen(m) } }
+
+/// Everything said so far that has been heard.
+pub fn Voice.words(v: Voice) -> str { joined(v.done, v.open) }
+
+fn joined(a: str, b: str) -> str { if a == "" { b.clone() } else if b == "" { a.clone() } else { "$a $b" } }
+
+fn Voice.words_now(mut v: Voice, m: Large) -> Vec<ears.text.Word> needs { ears.card.Cards, std.tasks.Tasks } {
+    let frames: Vec<bool> = []
+    for i in 0..v.sound.len() / FRAME {
+        let k = i * FRAME / ears.vad.CHUNK
+        frames.push(k < v.speech.len() && v.speech[k])
+    }
+    let words = m.said(v.sound, frames)
+    let l = tongue(words)
+    if l != "" { v.language = l }
+    words
+}
+
+fn Voice.listen(mut v: Voice, m: Large) needs { ears.card.Cards, std.tasks.Tasks } {
+    v.open = text(v.words_now(m))
+    v.fresh = false
+}
+
+/// The first `n` steps of the sound are done with, and so are the words found.
+fn Voice.settle(mut v: Voice, n: u64) {
+    v.done = v.words()
+    v.open = ""
+    v.sound = v.sound[n * ears.vad.CHUNK..].to_vec()
+    v.speech = v.speech[n..].to_vec()
+}
+
+/// A long voice without a pause: its words are settled but for the last ones, heard again later.
+fn Voice.cut(mut v: Voice, m: Large) needs { ears.card.Cards, std.tasks.Tasks } {
+    let words = v.words_now(m)
+    let steps = v.speech.len()
+    // the last word that starts 2 s before the end, a little ahead of its first sound
+    let k = words.len()
+    while k > 0 && (words[k - 1].t - 0.08) * 31.25 > (steps - 62).to_f64() { k -= 1 }
+    if k < 2 {
+        v.open = text(words)
+        v.settle(steps)
+        v.fresh = false
+        return
+    }
+    v.open = text(words[..k - 1])
+    v.settle(((words[k - 1].t - 0.08).max(0.0) * 31.25).to_u64())
+    v.open = text(words[k - 1..])
+    v.fresh = true
+}

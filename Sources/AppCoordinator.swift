@@ -223,6 +223,8 @@ final class AppCoordinator: @unchecked Sendable {
     var onLivePreviewTextChange: ((String) -> Void)?
     private let recordingFeedback: RecordingFeedbackPresenting
     private var recordingFeedbackGeneration: UInt64 = 0
+    /// Tells the menu bar icon when recording starts and stops.
+    @MainActor var onRecordingChange: ((Bool) -> Void)?
     private var keyMonitor: DictationKeyMonitoring?
     /// Recording offsets of marks made during the active recording.
     /// Any mark turns the stop into a markup instead of a paste.
@@ -801,7 +803,7 @@ final class AppCoordinator: @unchecked Sendable {
         let (model, transcriber) = try await Task.detached(priority: .userInitiated) {
             let kind = try ModelPathResolver.configuredASRModelKind()
             let model = try await ASRModelInstaller().resolveOrInstall(kind: kind)
-            let transcriber = try TranscribeCppTranscriber(model: model)
+            let transcriber = try BloodTranscriber(model: model)
             return (model, transcriber)
         }.value
 
@@ -839,7 +841,7 @@ final class AppCoordinator: @unchecked Sendable {
             asrModelResolver: {
                 try await ASRModelInstaller().resolveOrInstall(kind: $0)
             },
-            transcriberFactory: { try TranscribeCppTranscriber(model: $0) },
+            transcriberFactory: { try BloodTranscriber(model: $0) },
             modelSelectionStore: { ModelPathResolver.persistSelectedModelKind($0) },
             inputDeviceSelectionStore: { MicrophoneSelectionStore.persist(uid: $0) },
             dictationShortcut: dictationShortcut,
@@ -1066,9 +1068,8 @@ final class AppCoordinator: @unchecked Sendable {
             }
 
         case .stop(let token, let runID, let trace, let target):
-            // transcribe.cpp's cancel token is checked by its abort callback.
-            // If the native backend cannot abort immediately, the final run
-            // still waits for the session; queued final cancels are retained.
+            // The engine does not stop mid-run: the final run waits for one
+            // already in the engine, and a rewarm still queued is refused.
             if let rewarm = stateLock.withLock({ rewarmIsRunning ? rewarmRunID : nil }) {
                 stateLock.withLock { transcriber }.cancel(runID: rewarm)
             }
@@ -2021,6 +2022,7 @@ final class AppCoordinator: @unchecked Sendable {
             }
             guard isCurrent else { return }
 
+            onRecordingChange?(transition == .recording)
             switch transition {
             case .recording:
                 recordingFeedback.showRecording()

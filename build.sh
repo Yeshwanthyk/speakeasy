@@ -5,9 +5,8 @@ ROOT_DIR=$(cd "$(dirname "$0")" && pwd)
 APP_NAME="Speakeasy"
 BUILD_DIR="$ROOT_DIR/build"
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
-DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 BUILD_ARCH="$(uname -m)"
-CLANG_RUNTIME_DIR="$(xcrun clang -print-runtime-dir)"
 SIGN_IDENTITY="${SPEAKEASY_SIGN_IDENTITY:-}"
 # Set to the EdDSA public key from Sparkle's generate_keys to build with the updater.
 SPARKLE_PUBLIC_KEY="${SPEAKEASY_SPARKLE_PUBLIC_KEY:-}"
@@ -46,7 +45,7 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
   echo "Warning: no Apple Development identity found; Accessibility permission may need to be granted again after rebuilds." >&2
 fi
 
-RUST_DIR="$ROOT_DIR/rust/asr_bridge"
+ENGINE_DIR="$BUILD_DIR/engine"
 
 mkdir -p "$BUILD_DIR"
 STAGING_ROOT="$(mktemp -d "$BUILD_DIR/.$APP_NAME.assembly.XXXXXX")"
@@ -57,12 +56,8 @@ RESOURCES_DIR="$STAGING_APP/Contents/Resources"
 STAGED_PLIST="$STAGING_APP/Contents/Info.plist"
 trap 'rm -rf "$STAGING_ROOT"' EXIT
 
-# --locked ensures Cargo.lock is authoritative; fails if deps drift.
 export MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
-export TRANSCRIBE_CMAKE_ARGS="-DGGML_NATIVE=OFF${TRANSCRIBE_CMAKE_ARGS:+ $TRANSCRIBE_CMAKE_ARGS}"
-export RUSTFLAGS="-L native=$CLANG_RUNTIME_DIR${RUSTFLAGS:+ $RUSTFLAGS}"
-cargo build --release --locked --manifest-path "$RUST_DIR/Cargo.toml"
-install_name_tool -id @rpath/libasr_bridge.dylib "$RUST_DIR/target/release/libasr_bridge.dylib"
+"$ROOT_DIR/script/build_engine.sh" "$ENGINE_DIR"
 
 mkdir -p "$BIN_DIR" "$FRAMEWORKS_DIR" "$RESOURCES_DIR"
 
@@ -75,16 +70,16 @@ fi
 
 swiftc -O \
   -target "$BUILD_ARCH-apple-macosx$DEPLOYMENT_TARGET" \
-  -import-objc-header "$RUST_DIR/include/asr_bridge.h" \
+  -import-objc-header "$ENGINE_DIR/engine.h" \
   -framework AppKit \
   -framework AVFoundation \
   -framework AudioToolbox \
   -framework CoreAudio \
   -framework Carbon \
   -framework ApplicationServices \
+  -framework Metal \
   -Xlinker -weak_framework -Xlinker ScreenCaptureKit \
-  -L "$RUST_DIR/target/release" \
-  -lasr_bridge \
+  "$ENGINE_DIR/libengine.a" \
   -Xlinker -rpath \
   -Xlinker @executable_path/../Frameworks \
   ${SPARKLE_FLAGS[@]+"${SPARKLE_FLAGS[@]}"} \
@@ -97,9 +92,12 @@ iconutil -c icns "$ICONSET_DIR" -o "$ICON_FILE"
 
 cp "$ROOT_DIR/Info.plist" "$STAGED_PLIST"
 cp "$ROOT_DIR/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md"
+cp "$ROOT_DIR/blood/engine/LICENSE" "$RESOURCES_DIR/Engine-LICENSE"
+cp "$ROOT_DIR/blood/engine/NOTICE" "$RESOURCES_DIR/Engine-NOTICE"
+cp "$ROOT_DIR/blood/engine/THIRD-PARTY.md" "$RESOURCES_DIR/Engine-THIRD-PARTY.md"
+cp "$ROOT_DIR/blood/engine/assets/silero_vad.onnx" "$RESOURCES_DIR/silero_vad.onnx"
 plutil -replace CFBundleShortVersionString -string "$MARKETING_VERSION" "$STAGED_PLIST"
 plutil -replace CFBundleVersion -string "$BUILD_VERSION" "$STAGED_PLIST"
-cp "$RUST_DIR/target/release/libasr_bridge.dylib" "$FRAMEWORKS_DIR/"
 if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then
   ditto "$SPARKLE_DIR/Sparkle.framework" "$FRAMEWORKS_DIR/Sparkle.framework"
   plutil -replace SUFeedURL -string "$SPARKLE_FEED_URL" "$STAGED_PLIST"
@@ -114,7 +112,7 @@ if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
 else
   SIGN_FLAGS=(--force --sign "$SIGN_IDENTITY" --timestamp=none)
 fi
-# Sign inside-out: Sparkle's helpers, then the framework, dylib, and app.
+# Sign inside-out: Sparkle's helpers, then the framework, and app.
 if [[ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]]; then
   SPARKLE_VERSION_DIR="$FRAMEWORKS_DIR/Sparkle.framework/Versions/B"
   for helper in \
@@ -128,7 +126,6 @@ if [[ -d "$FRAMEWORKS_DIR/Sparkle.framework" ]]; then
   done
   codesign "${SIGN_FLAGS[@]}" "$FRAMEWORKS_DIR/Sparkle.framework"
 fi
-codesign "${SIGN_FLAGS[@]}" "$FRAMEWORKS_DIR/libasr_bridge.dylib"
 codesign "${SIGN_FLAGS[@]}" --entitlements "$ROOT_DIR/Speakeasy.entitlements" "$STAGING_APP"
 "$ROOT_DIR/script/verify_bundle.sh" "$STAGING_APP"
 

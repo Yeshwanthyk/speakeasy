@@ -1,10 +1,10 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
     name: "Speakeasy",
     platforms: [
-        .macOS(.v12)
+        .macOS(.v15)
     ],
     products: [
         .library(name: "Speakeasy", targets: ["Speakeasy"])
@@ -15,7 +15,7 @@ let package = Package(
             path: "Sources",
             exclude: [
                 "AppDelegate.swift",
-                "TranscribeCppTranscriber.swift",
+                "BloodTranscriber.swift",
                 "main.swift"
             ],
             linkerSettings: [
@@ -33,5 +33,6 @@ let package = Package(
             dependencies: ["Speakeasy"],
             path: "Tests"
         )
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )

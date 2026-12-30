@@ -1,0 +1,28 @@
+namespace ears.ggml
+
+test "a piece's bytes become the letters that stand for them" {
+    assert letters([32u8, 'a', 0xc3, 0xa9]) == "ĠaÃ©"
+    assert letters([0u8, 10, 127, 173, 160]) == "ĀĊġŃł"
+}
+
+test "a file cut anywhere is refused" {
+    let b: Vec<u8> = ['l', 'm', 'g', 'g']
+    assert known(b) == false
+    for v in [51865u32, 1500, 512, 8, 6, 448, 512, 8, 6, 80, 7, 0, 0, 3] { for i in 0..4 { b.push(((v >> (i * 8).to_u32()) & 255).to_u8()) } }
+    assert known(b)
+    for n in 4..b.len() + 1 {
+        let why = try {
+            let _ = parse(b[..n])?
+            ""
+        } catch { e => e.why }
+        assert why != ""
+    }
+}
+
+test "their names" {
+    assert usual("encoder.blocks.3.attn.query.weight") == "enc.blocks.3.attn.q.weight"
+    assert usual("encoder.blocks.3.attn_ln.bias") == "enc.blocks.3.norm_attn.bias"
+    assert usual("decoder.blocks.0.attn.out.weight") == "dec.blocks.0.self_attn.out.weight"
+    assert usual("decoder.blocks.0.cross_attn.value.weight") == "dec.blocks.0.cross_attn.v.weight"
+    assert usual("decoder.blocks.0.mlp.2.weight") == "dec.blocks.0.ffn.fc2.weight"
+}

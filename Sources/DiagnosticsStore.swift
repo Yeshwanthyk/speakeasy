@@ -92,23 +92,29 @@ struct OutcomeCounters: Codable, Equatable, Sendable {
 struct BackendCounters: Codable, Equatable, Sendable {
     var parakeet110M = 0
     var parakeetUnified = 0
+    var cohereNano = 0
+    var tinyASR = 0
     var unknown = 0
 
     mutating func increment(_ backend: String) {
         switch backend {
         case "parakeet-tdt-ctc-110m": parakeet110M += 1
         case "parakeet-unified-en": parakeetUnified += 1
+        case "cohere-transcribe-2.0-nano": cohereNano += 1
+        case "tinyasr-en": tinyASR += 1
         default: unknown += 1
         }
     }
 
     var all: [Int] {
-        [parakeet110M, parakeetUnified, unknown]
+        [parakeet110M, parakeetUnified, cohereNano, tinyASR, unknown]
     }
 
     private enum CodingKeys: String, CodingKey {
         case parakeet110M
         case parakeetUnified
+        case cohereNano
+        case tinyASR
         case unknown
     }
 
@@ -118,6 +124,8 @@ struct BackendCounters: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         parakeet110M = try container.decodeIfPresent(Int.self, forKey: .parakeet110M) ?? 0
         parakeetUnified = try container.decodeIfPresent(Int.self, forKey: .parakeetUnified) ?? 0
+        cohereNano = try container.decodeIfPresent(Int.self, forKey: .cohereNano) ?? 0
+        tinyASR = try container.decodeIfPresent(Int.self, forKey: .tinyASR) ?? 0
         unknown = try container.decodeIfPresent(Int.self, forKey: .unknown) ?? 0
     }
 
@@ -125,6 +133,8 @@ struct BackendCounters: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(parakeet110M, forKey: .parakeet110M)
         try container.encode(parakeetUnified, forKey: .parakeetUnified)
+        try container.encode(cohereNano, forKey: .cohereNano)
+        try container.encode(tinyASR, forKey: .tinyASR)
         try container.encode(unknown, forKey: .unknown)
     }
 }

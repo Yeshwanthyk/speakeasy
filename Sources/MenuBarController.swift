@@ -150,6 +150,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let setDictationShortcut: (DictationShortcut) -> DictationShortcutUpdateResult
     private let setShortcutCaptureActive: (Bool) -> Void
     private let canChangeDictationShortcut: () -> Bool
+    private let toggleDictation: () -> Void
+    private let isModelInstalled: (ASRModelKind) -> Bool
     private let cancelDictation: () -> Void
     private let canCancelDictation: () -> Bool
     private let isRecording: () -> Bool
@@ -211,6 +213,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         setDictationShortcut: @escaping (DictationShortcut) -> DictationShortcutUpdateResult = { _ in .success },
         setShortcutCaptureActive: @escaping (Bool) -> Void = { _ in },
         canChangeDictationShortcut: @escaping () -> Bool = { true },
+        toggleDictation: @escaping () -> Void = {},
+        isModelInstalled: @escaping (ASRModelKind) -> Bool = { _ in true },
         cancelDictation: @escaping () -> Void = {},
         canCancelDictation: @escaping () -> Bool = { false },
         isRecording: @escaping () -> Bool = { false },
@@ -241,6 +245,8 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         self.setDictationShortcut = setDictationShortcut
         self.setShortcutCaptureActive = setShortcutCaptureActive
         self.canChangeDictationShortcut = canChangeDictationShortcut
+        self.toggleDictation = toggleDictation
+        self.isModelInstalled = isModelInstalled
         self.cancelDictation = cancelDictation
         self.canCancelDictation = canCancelDictation
         self.isRecording = isRecording
@@ -265,6 +271,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.minimumWidth = Self.menuWidth
         statusItem.menu = menu
+    }
+
+    /// Turns the menu bar mark red while the microphone records.
+    func showRecordingIcon(_ recording: Bool) {
+        statusItem.button?.image = recording
+            ? SpeakeasyBrand.statusBarRecordingImage
+            : SpeakeasyBrand.statusBarImage
     }
 
     func showFeedback(_ event: UserFeedbackEvent) {
@@ -318,11 +331,20 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let cancelAvailable = canCancelDictation()
         let retryAvailable = canRetryFailedCapture()
         let discardAvailable = canDiscardFailedCapture()
+        menu.addItem(.separator())
+        let recording = isRecording()
+        let dictate = actionItem(
+            title: recording ? "Stop Dictation" : "Start Dictation",
+            action: #selector(toggleDictationAction)
+        )
+        dictate.image = Self.symbol(recording ? "stop.circle" : "record.circle", accessibilityDescription: dictate.title)
+        // While a transcription runs, only cancelling is possible.
+        dictate.isEnabled = recording || !cancelAvailable
+        menu.addItem(dictate)
         if cancelAvailable || retryAvailable || discardAvailable {
-            menu.addItem(.separator())
             if cancelAvailable {
                 let cancel = actionItem(
-                    title: isRecording() ? "Cancel Recording" : "Cancel Transcription",
+                    title: recording ? "Cancel Recording" : "Cancel Transcription",
                     action: #selector(cancelDictationAction)
                 )
                 cancel.keyEquivalent = "\u{1b}"
@@ -363,6 +385,9 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             menu.addItem(actionItem(title: "Live Transcript…", action: #selector(showMeetingTranscriptAction)))
             menu.addItem(actionItem(title: "All Meetings…", action: #selector(showMeetingsAction)))
         }
+
+        menu.addItem(.separator())
+        addPickers(to: menu)
 
         menu.addItem(.separator())
         if let isMarkupEnabled, !isMarkupEnabled() {
@@ -445,6 +470,45 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    private func addPickers(to menu: NSMenu) {
+        let enabled = canSelectInputDevice()
+
+        let microphones = NSMenu()
+        microphones.autoenablesItems = false
+        let selectedUID = selectedInputDeviceUID() ?? ""
+        let devices = [MicrophoneDevice(uid: "", name: "System Default")] + availableInputDevices()
+        for device in devices {
+            let item = actionItem(title: device.name, action: #selector(selectMicrophoneAction(_:)))
+            item.representedObject = device.uid
+            item.state = device.uid == selectedUID ? .on : .off
+            item.isEnabled = enabled
+            microphones.addItem(item)
+        }
+        menu.addItem(submenuItem(title: "Microphone", symbol: "mic", submenu: microphones))
+
+        let models = NSMenu()
+        models.autoenablesItems = false
+        let selectedKind = currentASRModelKind()
+        // Picking a model here never starts a download; Settings does that.
+        for kind in ASRModelKind.allCases where kind == selectedKind || isModelInstalled(kind) {
+            let item = actionItem(title: kind.settingsTitle, action: #selector(selectModelAction(_:)))
+            item.representedObject = kind
+            item.state = kind == selectedKind ? .on : .off
+            item.isEnabled = enabled
+            models.addItem(item)
+        }
+        models.addItem(.separator())
+        models.addItem(actionItem(title: "All Models…", action: #selector(showModelsAction)))
+        menu.addItem(submenuItem(title: "Speech Model", symbol: "waveform", submenu: models))
+    }
+
+    private func submenuItem(title: String, symbol: String, submenu: NSMenu) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.image = Self.symbol(symbol, accessibilityDescription: title)
+        item.submenu = submenu
+        return item
+    }
+
     private func addSectionHeader(_ title: String, to menu: NSMenu) {
         if #available(macOS 14.0, *) {
             menu.addItem(.sectionHeader(title: title))
@@ -507,6 +571,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func pasteLastTranscriptAction() {
         pasteLastTranscript()
+    }
+
+    @objc private func toggleDictationAction() {
+        toggleDictation()
+    }
+
+    @objc private func selectMicrophoneAction(_ sender: NSMenuItem) {
+        guard let uid = sender.representedObject as? String, sender.state == .off else { return }
+        selectInputDevice(uid)
+    }
+
+    @objc private func selectModelAction(_ sender: NSMenuItem) {
+        guard let kind = sender.representedObject as? ASRModelKind else { return }
+        selectASRModel(kind)
+    }
+
+    @objc private func showModelsAction() {
+        presentSettings(page: .model)
     }
 
     @objc private func cancelDictationAction() {

@@ -40,20 +40,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # build.sh derives the build number from the commit count
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/asr_bridge/target
-          key: asr-bridge-${{ hashFiles('rust/asr_bridge/Cargo.lock') }}
       - name: Build app bundle
         # Compiles every Swift source, including the files `swift test` excludes.
         run: ./build.sh
-      - name: Swift/Rust ABI smoke
-        run: ./script/test_asr_bridge_abi.sh
-      - name: Rust bridge tests
-        run: cargo test --locked --manifest-path rust/asr_bridge/Cargo.toml
+      - name: Engine tests
+        run: ./script/test_engine.sh
 
   app-build-sparkle:
     # Proves the updater variant compiles, links, embeds, and signs. The key
@@ -64,13 +55,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/asr_bridge/target
-          key: asr-bridge-${{ hashFiles('rust/asr_bridge/Cargo.lock') }}
       - name: Build app bundle with Sparkle
         env:
           SPEAKEASY_SPARKLE_PUBLIC_KEY: ci-placeholder-not-a-real-key

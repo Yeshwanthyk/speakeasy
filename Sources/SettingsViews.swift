@@ -720,6 +720,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "Parakeet Fast"
         case .parakeetUnified: return "Parakeet Accurate"
+        case .cohereNano: return "Cohere Transcribe 2"
+        case .tinyASR: return "TinyASR"
         }
     }
 
@@ -727,6 +729,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "Small and quick. Great for everyday dictation and short messages."
         case .parakeetUnified: return "Larger and more precise with names, jargon, and long passages."
+        case .cohereNano: return "Close to Parakeet Accurate, faster, and half the download."
+        case .tinyASR: return "The smallest download. Better with technical words than Parakeet Fast."
         }
     }
 
@@ -734,6 +738,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "110M params"
         case .parakeetUnified: return "600M params"
+        case .cohereNano: return "450M params"
+        case .tinyASR: return "66M params"
         }
     }
 
@@ -741,6 +747,8 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return "bolt.fill"
         case .parakeetUnified: return "sparkles"
+        case .cohereNano: return "waveform"
+        case .tinyASR: return "leaf.fill"
         }
     }
 
@@ -748,11 +756,28 @@ extension ASRModelKind {
         switch self {
         case .parakeet110M: return .teal
         case .parakeetUnified: return .purple
+        case .cohereNano: return .orange
+        case .tinyASR: return .green
         }
     }
 
-    var settingsSpeed: Int { self == .parakeet110M ? 5 : 3 }
-    var settingsAccuracy: Int { self == .parakeet110M ? 3 : 5 }
+    var settingsSpeed: Int {
+        switch self {
+        case .parakeet110M: return 5
+        case .parakeetUnified: return 3
+        case .cohereNano: return 4
+        case .tinyASR: return 4
+        }
+    }
+
+    var settingsAccuracy: Int {
+        switch self {
+        case .parakeet110M: return 3
+        case .parakeetUnified: return 5
+        case .cohereNano: return 5
+        case .tinyASR: return 4
+        }
+    }
 }
 
 struct RatingDots: View {

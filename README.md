@@ -25,12 +25,14 @@ Speakeasy downloads the default model on first launch and checks its SHA-256 bef
 |---|---|---:|
 | **Default** | [Parakeet TDT+CTC 110M](https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf) | 135 MB |
 | Optional | [Parakeet Unified EN 0.6B](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf) | 731 MB |
+| Optional | [Cohere Transcribe 2 Nano](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) | 335 MB |
+| Optional | [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) | 33 MB |
 
-Both are English-only, run on the GPU through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), and are licensed CC-BY-4.0. Switch models in Settings.
+All transcribe English. The Parakeet models (CC-BY-4.0) run on the GPU; Cohere Transcribe 2 and TinyASR (both Apache-2.0) run on the CPU. Switch models in Settings.
 
 ## Install
 
-Requires an Apple Silicon Mac running macOS 12 or later.
+Requires an Apple Silicon Mac running macOS 15 or later. On macOS 12–14, use [0.5.0](https://github.com/Yeshwanthyk/speakeasy/releases/tag/v0.5.0).
 
 1. Download the latest `Speakeasy-*.zip` from [Releases](https://github.com/Yeshwanthyk/speakeasy/releases), unzip it, and move **Speakeasy** to Applications.
 2. Open it. macOS blocks the first launch because the app is not notarized. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
@@ -40,7 +42,7 @@ Requires an Apple Silicon Mac running macOS 12 or later.
 
 ## Build from source
 
-Requires Xcode command-line tools and [Rust](https://rustup.rs).
+Requires Xcode command-line tools. The build downloads the pinned [Blood](https://github.com/anomalyco/blood) compiler if it is missing.
 
 ```bash
 git clone https://github.com/Yeshwanthyk/speakeasy.git
@@ -52,7 +54,7 @@ This builds the app, installs it to `~/Applications`, and opens it. Run the test
 
 ## Credits
 
-Speech recognition uses NVIDIA's Parakeet models through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). The recording overlay adapts code from [Megaphone](https://github.com/Kuberwastaken/megaphone). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Speech recognition runs NVIDIA's Parakeet, Cohere's Transcribe and Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) models on [blood-stt](https://github.com/forktheseguys/blood-stt), an engine written in Blood (`blood/engine`). The recording overlay adapts code from [Megaphone](https://github.com/Kuberwastaken/megaphone). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

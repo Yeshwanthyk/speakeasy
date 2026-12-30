@@ -1,0 +1,6 @@
+blood-stt
+Copyright 2026 The blood-stt authors
+
+This product includes a rewrite, in Blood, of parts of tinyasr
+(https://github.com/dkaraush/tinyasr), by dkaraush, under the Apache License 2.0.
+The TinyASR models are published by Telegram.

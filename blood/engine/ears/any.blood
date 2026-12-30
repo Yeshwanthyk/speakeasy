@@ -1,0 +1,78 @@
+//! TinyASR and the larger models behind one door: which one a file holds is told by its first bytes.
+namespace ears.any
+
+/// One of the two is there. (A list of one, so that the model is used where it is and never copied.)
+pub struct Model {
+    tiny: Vec<ears.session.Models>,
+    large: Vec<ears.large.Large>,
+}
+
+/// The model in the file `path`, and the voice detector.
+pub fn open(path: str, vad: [u8]) -> Model needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    if is_large(path) { return Model { tiny: Vec.new(), large: [ears.large.open(path, vad)?] } }
+    Model { tiny: [ears.voice.models(path, vad)?], large: Vec.new() }
+}
+
+/// GGUF files and those of whisper.cpp are the larger ones, by their names: nobody packs or renames them.
+fn is_large(path: str) -> bool { path.ends_with(".gguf") || path.ends_with(".bin") }
+
+/// Can it hear this language? The larger models are given it as it is: most do without.
+pub fn Model.knows(m: Model, code: str) -> bool { m.large.len() > 0 || ears.voice.language_of(m.tiny[0], code) is .Some(_) }
+
+/// What is said in `x` (16 kHz), all at once. `code`: its language ("fr"), or "" when a larger model may find it.
+pub fn Model.words(mut m: Model, x: [f32], code: str) -> str needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    if m.large.len() > 0 {
+        if code == "" && m.large[0].must_be_told() { fail ears.tensors.Wrong { why: "this model must be told the language" } }
+        m.large[0].language = code.clone()
+        return m.large[0].words(x)?
+    }
+    if code == "" { fail ears.tensors.Wrong { why: "this model must be told the language" } }
+    let .Some(l) = ears.voice.language_of(m.tiny[0], code) else { fail ears.tensors.Wrong { why: "no \"$code\" in this file" } }
+    ears.whole.words(m.tiny[0], x, l, 4)
+}
+
+/// Runs it once on a second of silence, which the voice detector would keep from it.
+pub fn Model.warm(m: Model) needs { ears.card.Cards, std.tasks.Tasks } fails { ears.tensors.Wrong } {
+    let still = Vec.filled<f32>(16000, 0.0)
+    if m.large.len() > 0 { m.large[0].warm(still)? } else {
+        let _ = ears.whole.voiced(m.tiny[0].vad, 0.5, 0.35, still)
+        let _ = m.tiny[0].asr.full(still, 0, 4)
+    }
+}
+
+/// Gives up what it holds on the graphics card; the model is not used again.
+pub fn Model.free(move m: Model) needs { ears.card.Cards } { for l in move m.large { l.free() } }
+
+/// A voice being heard, by either.
+pub struct Voice {
+    tiny: Vec<ears.voice.Voice>,
+    large: Vec<ears.large.Voice>,
+}
+
+/// `None`: the file does not have this language.
+pub fn Voice.new(mut m: Model, code: str) -> Option<Voice> {
+    if m.large.len() > 0 {
+        // Whisper finds the language by itself, better than it is told
+        m.large[0].language = if m.large[0].must_be_told() { code.clone() } else { "" }
+        return .Some(Voice { tiny: Vec.new(), large: [ears.large.Voice.new()] })
+    }
+    let .Some(l) = ears.voice.language_of(m.tiny[0], code) else { return .None }
+    .Some(Voice { tiny: [ears.voice.Voice.new(m.tiny[0], l)], large: Vec.new() })
+}
+
+/// More sound (16 kHz). True: the words to show have changed.
+pub fn Voice.hear(mut v: Voice, m: Model, sound: [f32]) -> bool needs { ears.card.Cards, std.tasks.Tasks, std.sys.Clock } {
+    if v.tiny.len() > 0 { return v.tiny[0].hear(m.tiny[0], sound) }
+    let was = v.large[0].words()
+    v.large[0].hear(m.large[0], sound) && v.large[0].words() != was
+}
+
+/// Nothing more will be said. True: the words to show have changed.
+pub fn Voice.end(mut v: Voice, m: Model) -> bool needs { ears.card.Cards, std.tasks.Tasks, std.sys.Clock } {
+    if v.tiny.len() > 0 { return v.tiny[0].end(m.tiny[0]) }
+    let was = v.large[0].words()
+    v.large[0].end(m.large[0])
+    v.large[0].words() != was
+}
+
+pub fn Voice.words(v: Voice) -> str { if v.tiny.len() > 0 { v.tiny[0].words() } else { v.large[0].words() } }

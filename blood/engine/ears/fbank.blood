@@ -1,0 +1,158 @@
+//! What the recognizer hears: 80 mel bands every 10 ms, as Kaldi computes them (25 ms povey window,
+//! mean removed, pre-emphasis 0.97, 512 point power spectrum, 20 to 7600 Hz). Frame i is centred on
+//! sample 160 i + 80; samples past either end are mirrored.
+namespace ears.fbank
+
+pub const BINS: u64 = 80
+const LEN: u64 = 400
+const SHIFT: u64 = 160
+const FFT: u64 = 512
+
+struct Mel {
+    first: u64,
+    w: Vec<f32>,
+}
+
+pub struct Fbank {
+    window: Vec<f32>,
+    mel: Vec<Mel>,
+    /// cos and sin of -2 pi k / 512, one after the other.
+    turn: Vec<f32>,
+}
+
+const PI: f64 = 3.141592653589793
+
+fn mel_scale(f: f64) -> f64 { 1127.0 * (1.0 + f / 700.0).ln() }
+
+pub fn Fbank.new() -> Fbank {
+    let window = Vec.new<f32>()
+    for i in 0..LEN {
+        window.push((0.5 - 0.5 * (2.0 * PI * i.to_f64() / (LEN - 1).to_f64()).cos()).pow(0.85).to_f32())
+    }
+    let lo = mel_scale(20.0)
+    let delta = (mel_scale(7600.0) - lo) / (BINS + 1).to_f64()
+    let mel = Vec.new<Mel>()
+    for b in 0..BINS {
+        let l = lo + b.to_f64() * delta
+        let c = lo + (b + 1).to_f64() * delta
+        let r = lo + (b + 2).to_f64() * delta
+        let first: u64 = 0
+        let w = Vec.new<f32>()
+        for i in 0..FFT / 2 {
+            let m = mel_scale(i.to_f64() * 16000.0 / FFT.to_f64())
+            if m > l && m < r {
+                if w.len() == 0 { first = i }
+                w.push((if m <= c { (m - l) / (c - l) } else { (r - m) / (r - c) }).to_f32())
+            }
+        }
+        mel.push(Mel { first, w })
+    }
+    Fbank { window, mel, turn: turns() }
+}
+
+/// cos and sin of -2 pi k / 512, for `fft`.
+pub fn turns() -> Vec<f32> {
+    let turn = Vec.new<f32>()
+    for k in 0..FFT / 2 {
+        let a = -2.0 * PI * k.to_f64() / FFT.to_f64()
+        turn.push(a.cos().to_f32())
+        turn.push(a.sin().to_f32())
+    }
+    turn
+}
+
+/// How many frames `n` samples make once the sound is complete.
+pub fn num_frames(n: u64) -> u64 { (n + SHIFT / 2) / SHIFT }
+
+/// How many of them need no sample still to come.
+pub fn num_ready(n: u64) -> u64 { if n < 280 { 0 } else { (n - 280) / SHIFT + 1 } }
+
+/// Frame `i` of the sound whose samples from `off` on are `x`.
+fn Fbank.frame(fb: Fbank, x: [f32], off: u64, i: u64, mut out: [f32]) {
+    let n = (off + x.len()).to_i64()
+    let start = (i * SHIFT + SHIFT / 2).to_i64() - (LEN / 2).to_i64()
+    let w: [f32; 400] = [0.0f32; 400]
+    for j in 0..LEN {
+        let s = start + j.to_i64()
+        while s < 0 || s >= n { s = if s < 0 { -s - 1 } else { 2 * n - 1 - s } }
+        w[j] = x[s.to_u64() - off]
+    }
+    let mean = ears.num.total(w) / 400.0
+    for j in 0..LEN { w[j] -= mean }
+    let j = LEN - 1
+    while j > 0 {
+        w[j] -= 0.97 * w[j - 1]
+        j -= 1
+    }
+    w[0] -= 0.97 * w[0]
+    let re: [f32; 512] = [0.0f32; 512]
+    let im: [f32; 512] = [0.0f32; 512]
+    for j in 0..LEN { re[j] = w[j] * fb.window[j] }
+    fft(fb.turn, mut re, mut im)
+    for k in 0..FFT / 2 { re[k] = re[k] * re[k] + im[k] * im[k] }
+    for b in 0..BINS {
+        let first = fb.mel[b].first
+        let n = fb.mel[b].w.len()
+        let e: f32 = 0.0
+        for q in 0..n { e += fb.mel[b].w[q] * re[first + q] }
+        out[b] = ears.num.log(e.max(0.00000011920929))
+    }
+}
+
+/// Frames lo..hi, `BINS` values each.
+pub fn Fbank.frames(fb: Fbank, x: [f32], off: u64, lo: u64, hi: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = hi - lo
+    let out = Vec.filled<f32>(n * BINS, 0.0)
+    let b = ears.par.block(n, n * 20000)
+    std.tasks.par_for_chunks_mut(mut out, b * BINS, { c: u64, mut o: [f32] => {
+        for j in 0..o.len() / BINS { fb.frame(x, off, lo + c * b + j, mut o[j * BINS..(j + 1) * BINS]) }
+    } })
+    out
+}
+
+/// In place, on 512 points.
+pub fn fft(turn: [f32], mut re: [f32; 512], mut im: [f32; 512]) {
+    let j: u64 = 0
+    for i in 1..FFT {
+        let bit = FFT >> 1
+        while j & bit != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        if i < j {
+            let (a, b) = (re[i], im[i])
+            re[i] = re[j]
+            im[i] = im[j]
+            re[j] = a
+            im[j] = b
+        }
+    }
+    let len: u64 = 2
+    while len <= FFT {
+        let step = FFT / len
+        let s: u64 = 0
+        while s < FFT {
+            for k in 0..len / 2 {
+                let c = turn[2 * k * step]
+                let d = turn[2 * k * step + 1]
+                let a = s + k
+                let b = a + len / 2
+                let xr = re[b] * c - im[b] * d
+                let xi = re[b] * d + im[b] * c
+                re[b] = re[a] - xr
+                im[b] = im[a] - xi
+                re[a] += xr
+                im[a] += xi
+            }
+            s += len
+        }
+        len = len * 2
+    }
+}
+
+test "half a second gives 50 frames, 49 of them before the end is known" {
+    assert num_frames(8000) == 50
+    assert num_ready(8000) == 49
+    assert num_ready(279) == 0
+}

@@ -65,7 +65,9 @@ struct SettingsInsights: Equatable {
         let lifetime = document.lifetime
         let usage = [
             ASRModelKind.parakeet110M.preferenceValue: lifetime.backends.parakeet110M,
-            ASRModelKind.parakeetUnified.preferenceValue: lifetime.backends.parakeetUnified
+            ASRModelKind.parakeetUnified.preferenceValue: lifetime.backends.parakeetUnified,
+            ASRModelKind.cohereNano.preferenceValue: lifetime.backends.cohereNano,
+            ASRModelKind.tinyASR.preferenceValue: lifetime.backends.tinyASR
         ]
         let average = lifetime.attemptCount > 0 ? lifetime.wordCount / lifetime.attemptCount : 0
 

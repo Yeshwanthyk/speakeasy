@@ -27,18 +27,27 @@ enum SpeakeasyBrand {
     }
 
     /// Template status-bar glyph: the four-band fold without the tile.
-    static let statusBarImage: NSImage = {
+    static let statusBarImage = statusBarGlyph(color: .black, isTemplate: true, description: "Speakeasy")
+
+    /// The same glyph in red, shown while the microphone records.
+    static let statusBarRecordingImage = statusBarGlyph(
+        color: .systemRed,
+        isTemplate: false,
+        description: "Speakeasy, recording"
+    )
+
+    private static func statusBarGlyph(color: NSColor, isTemplate: Bool, description: String) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             let scale = rect.width / 1024
-            NSColor.black.setStroke()
+            color.setStroke()
             // Bands shifted up to centre the fold within the glyph box.
             foldPath(bands: [200, 400, 600, 800], depth: 110, scale: scale, lineWidth: 96, inset: 60).stroke()
             return true
         }
-        image.isTemplate = true
-        image.accessibilityDescription = "Speakeasy"
+        image.isTemplate = isTemplate
+        image.accessibilityDescription = description
         return image
-    }()
+    }
 
     private static func foldPath(
         bands: [CGFloat],

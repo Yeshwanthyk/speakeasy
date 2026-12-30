@@ -48,10 +48,53 @@ protocol AudioEngineProtocol: AnyObject {
     func stop()
 }
 
-extension AVAudioInputNode: AudioInputNodeProtocol {}
-
 extension AVAudioEngine: AudioEngineProtocol {
-    var captureInputNode: AudioInputNodeProtocol { inputNode }
+    var captureInputNode: AudioInputNodeProtocol { SinkInputNode(engine: self) }
+}
+
+/// Reads the microphone through an `AVAudioSinkNode`. An input-node tap only
+/// delivers 100 ms blocks on macOS, whatever size it asks for; the sink gets
+/// each hardware block (about 10 ms), so stopping waits far less.
+private struct SinkInputNode: AudioInputNodeProtocol {
+    let engine: AVAudioEngine
+
+    var audioUnit: AudioUnit? { engine.inputNode.audioUnit }
+
+    func inputFormat(forBus bus: AVAudioNodeBus) -> AVAudioFormat {
+        engine.inputNode.inputFormat(forBus: bus)
+    }
+
+    func installTap(
+        onBus bus: AVAudioNodeBus,
+        bufferSize: AVAudioFrameCount,
+        format: AVAudioFormat?,
+        block tapBlock: @escaping AVAudioNodeTapBlock
+    ) {
+        let format = format ?? inputFormat(forBus: bus)
+        let queue = DispatchQueue(label: "com.speakeasy.app.audio-samples", qos: .userInteractive)
+        let sink = AVAudioSinkNode { timestamp, frameCount, audioBufferList in
+            // Core Audio reuses its memory after this returns, and its thread
+            // must not wait: copy the block and convert it on our own queue.
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return noErr }
+            buffer.frameLength = frameCount
+            let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: audioBufferList))
+            for (from, to) in zip(source, UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)) {
+                guard let fromData = from.mData, let toData = to.mData else { continue }
+                memcpy(toData, fromData, Int(min(from.mDataByteSize, to.mDataByteSize)))
+            }
+            let time = AVAudioTime(audioTimeStamp: timestamp, sampleRate: format.sampleRate)
+            queue.async { tapBlock(buffer, time) }
+            return noErr
+        }
+        engine.attach(sink)
+        engine.connect(engine.inputNode, to: sink, fromBus: bus, toBus: 0, format: format)
+    }
+
+    func removeTap(onBus bus: AVAudioNodeBus) {
+        for node in engine.attachedNodes where node is AVAudioSinkNode {
+            engine.detach(node)
+        }
+    }
 }
 
 struct AudioCaptureResult {
@@ -124,7 +167,15 @@ final class AudioCapture: @unchecked Sendable {
                 outputBuffer.frameLength = 0
 
                 var error: NSError?
+                // The converter may ask again to fill the spare output frame.
+                // Handing it the same block twice would repeat audio.
+                var delivered = false
                 let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+                    guard !delivered else {
+                        outStatus.pointee = .noDataNow
+                        return nil
+                    }
+                    delivered = true
                     outStatus.pointee = .haveData
                     return pcmBuffer
                 }

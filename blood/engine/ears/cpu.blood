@@ -1,0 +1,8 @@
+//! What the processor this program is built for can do. `build.sh` writes the last lines of this file:
+//! Blood picks the processor when it builds, not when the program runs.
+namespace ears.cpu
+
+/// Whether four byte products can be added to an int32 in one instruction (AVX-512 VNNI).
+pub const VNNI: bool = false
+/// The same for ARM processors (SDOT, 128 bits at a time).
+pub const SDOT: bool = true

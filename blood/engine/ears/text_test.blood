@@ -1,0 +1,53 @@
+namespace ears.text_test
+
+fn quoted(s: str) -> str {
+    let ws = Vec.new<ears.text.Word>()
+    for w in s.split(" ") { ws.push(ears.text.Word { w: w.clone(), t: 0.0, te: 0.0, tw: 0.0, ts: Vec.new(), join: false, language: "" }) }
+    let out = Vec.new<str>()
+    for w in ears.text.balance_quotes(ws) { out.push(w.w.clone()) }
+    std.text.join(out, " ")
+}
+
+test "quotes pair up" {
+    assert quoted("Проект «Кто сверху") == "Проект Кто сверху"
+    assert quoted("Фильм Одиссея» собрал") == "Фильм Одиссея собрал"
+    assert quoted("фильм »Одиссея« собрал") == "фильм «Одиссея» собрал"
+    assert quoted("«Да», сказал он") == "«Да», сказал он"
+    assert quoted("сказал « да") == "сказал да"
+}
+
+test "capitals and ends" {
+    assert ears.text.cap("20th") == "20th"
+    assert ears.text.cap("«привет»") == "«Привет»"
+    let ru = ears.langs.Lang.new("ru")
+    assert ears.text.is_end("конец.»", ru) && ears.text.is_end("да?", ru) && !ears.text.is_end("так,", ru)
+    let zh = ears.langs.Lang.new("zh")
+    zh.ends = "。？！"
+    zh.trim = "，、；："
+    assert ears.text.is_end("好的。", zh) && !ears.text.is_end("好的。", ru)
+    assert ears.text.trim_trail("然后，", zh) == "然后"
+}
+
+test "how the last word is closed" {
+    let ru = ears.langs.Lang.new("ru")
+    for w in ["идея", "идея.", "идея,", "идея;"] {
+        assert ears.text.open_end(w, ru)
+        assert ears.text.close(w, false, ru) == "идея..."
+        assert ears.text.close(w, true, ru) == "идея."
+    }
+    for w in ["идея?", "идея!", "идея...", "идея…", "«идея?»"] { assert !ears.text.open_end(w, ru) }
+    let km = ears.langs.Lang.new("km")
+    km.full_stop = "។"
+    for w in ["ទៅ", "ទៅ។"] { assert !ears.text.open_end(w, km) }
+}
+
+fn one(s: str, how: ears.langs.Units) -> str {
+    let out = Vec.new<str>()
+    for w in ears.text.units([ears.text.Word { w: s.clone(), t: 0.0, te: 0.0, tw: 0.0, ts: [(0u64, 0.0f64)].to_vec(), join: false, language: "" }], how) { out.push(w.w.clone()) }
+    std.text.join(out, "|")
+}
+
+test "Khmer syllables and Chinese characters" {
+    assert one("មកដល់", .Khmer) == "មក|ដល់"
+    assert one("我用iPhone 6s。", .Char) == "我|用|iPhone |6s。"
+}

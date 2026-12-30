@@ -1,0 +1,97 @@
+//! The languages of a recognizer, and how each one is written: all from its file, or for the oldest
+//! files from a short list.
+namespace ears.langs
+
+pub enum Units {
+    /// Whole words, spaces between them.
+    Word
+    /// One a character (Chinese).
+    Char
+    /// Khmer syllables.
+    Khmer
+}
+
+pub struct Lang {
+    pub code: str,
+    /// What closes a sentence when the model wrote nothing.
+    pub full_stop: str,
+    /// What the model's « and » are shown as; both empty: as they are.
+    pub open_quote: str,
+    pub close_quote: str,
+    /// Letters only this language may write.
+    pub own: str,
+    pub units: Units,
+    /// Marks that end a sentence besides the usual ones.
+    pub ends: str,
+    /// Marks dropped before an added full stop besides the usual ones.
+    pub trim: str,
+}
+
+pub fn Lang.new(code: str) -> Lang {
+    Lang { code: code.clone(), full_stop: ".", open_quote: "", close_quote: "", own: "", units: .Word, ends: "", trim: "" }
+}
+
+pub fn load(w: ears.tensors.Tensors, n: u64) -> Vec<Lang> fails { ears.tensors.Wrong } {
+    let out = Vec.new<Lang>()
+    for k in 0..n { out.push(if w.text.len() == 0 { oldest(w, k, n)? } else { from_file(w, k)? }) }
+    out
+}
+
+/// A text of the file; empty: not there.
+fn rule(w: ears.tensors.Tensors, key: str) -> str { w.text.lookup_str(key) ?? "" }
+
+fn from_file(w: ears.tensors.Tensors, k: u64) -> Lang fails { ears.tensors.Wrong } {
+    let code = rule(w, "lang.$k")
+    if code.len() == 0 { fail ears.tensors.Wrong { why: "model file: a language has no code" } }
+    let l = Lang.new(code)
+    let stop = letter(rule(w, "lang.$k.full_stop"), 0)
+    if stop.len() > 0 { l.full_stop = stop }
+    let quotes = rule(w, "lang.$k.quotes")
+    if letter(quotes, 1).len() > 0 {
+        l.open_quote = letter(quotes, 0)
+        l.close_quote = letter(quotes, 1)
+    }
+    l.own = rule(w, "lang.$k.own")
+    if (w.maybe("lang.$k.syllables") ?? 0) != 0 { l.units = .Khmer }
+    let units = rule(w, "lang.$k.units")
+    if units == "char" { l.units = .Char }
+    if units == "khmer" { l.units = .Khmer }
+    if units == "word" { l.units = .Word }
+    if units != "" && units != "char" && units != "khmer" && units != "word" {
+        fail ears.tensors.Wrong { why: "model file: unknown lang.K.units" }
+    }
+    l.ends = rule(w, "lang.$k.ends")
+    l.trim = rule(w, "lang.$k.trim")
+    l
+}
+
+fn oldest(w: ears.tensors.Tensors, k: u64, n: u64) -> Lang fails { ears.tensors.Wrong } {
+    let codes = ["en", "ru", "uk", "es", "it", "pt", "uz", "fa", "km"]
+    let i = k
+    if w.maybe("lang.0") is .Some(_) {
+        i = w.setting("lang.$k", 0, 8)?
+    } else if n == 4 {
+        if k > 0 { i = k + 2 }
+    } else if n != 3 {
+        fail ears.tensors.Wrong { why: "model file: unknown language set" }
+    }
+    let l = Lang.new(codes[i])
+    if i == 2 { l.own = "ґҐ" }
+    if i == 8 {
+        l.full_stop = "។"
+        l.open_quote = "“"
+        l.close_quote = "”"
+        l.units = .Khmer
+    }
+    l
+}
+
+/// Character i of `s`, alone; nothing past the end.
+pub fn letter(s: str, i: u64) -> str {
+    let n: u64 = 0
+    for c in s.chars() {
+        if n == i { return std.text.from_scalar(c) }
+        n += 1
+    }
+    ""
+}

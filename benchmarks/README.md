@@ -1,6 +1,6 @@
 # Speakeasy speech benchmark
 
-This harness measures speech models through the same exact `transcribe-cpp = 0.1.3` release used by Speakeasy. It is a standalone Rust package and is never linked into the app.
+This harness measures speech models through `transcribe-cpp = 0.1.3`, the engine Speakeasy used up to 0.5.0; the app now runs `blood/engine`, which this harness does not measure. It is a standalone Rust package and is never linked into the app.
 
 ## Setup
 

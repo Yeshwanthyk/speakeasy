@@ -1,0 +1,419 @@
+//! The Zapformer encoder (`zapformer_v10`, causal): the same work as the Zipformer2, with the same
+//! convolutions in front. Streaming, it sees a window of the past again at every chunk.
+namespace ears.zap
+
+struct RmsNorm {
+    scale: f32,
+    eps2: f32,
+}
+
+/// Loudness over all the frames so far, the first ones being held by a ballast.
+struct SeqNorm {
+    scale: f32,
+    offset: f32,
+    frames: f32,
+    sum: f32,
+}
+
+struct FeedForward {
+    inp: ears.linear.Linear,
+    out: ears.linear.Linear,
+}
+
+struct Conv {
+    inp: ears.linear.Linear,
+    /// Tap by tap, a row of `dim` channels each.
+    w: Vec<f32>,
+    mean: Vec<f32>,
+    out: ears.linear.Linear,
+    dim: u64,
+    kernel: u64,
+}
+
+struct Attention {
+    norm: RmsNorm,
+    qkp: ears.linear.Linear,
+    /// heads * pd rows of 128: how each head weighs the positions' frequencies.
+    rel: Vec<f32>,
+    vg: ears.linear.Linear,
+    mean: Vec<f32>,
+    out: ears.linear.Linear,
+    heads: u64,
+    /// Widths of a head's queries and keys, position queries, values.
+    qd: u64,
+    pd: u64,
+    vd: u64,
+}
+
+struct Layer {
+    ff1: FeedForward,
+    attn: Attention,
+    conv: Option<Conv>,
+    ff2: Option<FeedForward>,
+    norm: SeqNorm,
+}
+
+struct Stack {
+    ds: u64,
+    dim: u64,
+    /// To the stack's width and back.
+    proj: ears.linear.Linear,
+    back: ears.linear.Linear,
+    input_scale: f32,
+    residual: Vec<f32>,
+    layers: Vec<Layer>,
+}
+
+pub struct Zap {
+    embed: ears.zip.Embed,
+    stacks: Vec<Stack>,
+    norm: RmsNorm,
+    d0: u64,
+    ds_max: u64,
+    out_ds: u64,
+}
+
+/// Frequencies in the encoding of a relative position.
+const FREQS: u64 = 64
+
+/// Which frames a frame may look at: those of its chunk and of `left` chunks before; chunk 0: all.
+struct Reach {
+    chunk: u64,
+    left: u64,
+}
+
+fn power(x: [f32]) -> f32 {
+    let s: f32 = 0.0
+    for v in x { s += v * v }
+    s
+}
+
+fn RmsNorm.apply(n: RmsNorm, mut x: [f32], d: u64) {
+    let inv: f32 = 1.0 / d.to_f32()
+    for r in 0..x.len() / d {
+        let s = power(x[r * d..(r + 1) * d])
+        ears.num.scale(mut x[r * d..(r + 1) * d], n.scale / (s * inv + n.eps2).sqrt())
+    }
+}
+
+fn SeqNorm.apply(n: SeqNorm, mut x: [f32], d: u64) {
+    let inv: f32 = 1.0 / d.to_f32()
+    let run = n.sum
+    for r in 0..x.len() / d {
+        run += power(x[r * d..(r + 1) * d]) * inv
+        let len = n.frames + (r + 1).to_f32()
+        ears.num.scale(mut x[r * d..(r + 1) * d], n.scale * (len / run.max(0.000000000001)).sqrt() + n.offset)
+    }
+}
+
+/// The encodings of the relative positions -(t - 1) ..= t - 1: triangles of frequencies, 64 real
+/// parts then 64 imaginary ones.
+fn positions(t: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let low: f64 = 0.001
+    let lo = low.ln()
+    let hi = (1.0 + low).ln()
+    let c = Vec.filled<f64>(FREQS, 0.0)
+    for k in 1..FREQS { c[k] = 3.141592653589793 * ((lo + (hi - lo) * k.to_f64() / (FREQS - 1).to_f64()).exp() - low) }
+    let wl = Vec.filled<f64>(FREQS, 0.0)
+    let wr = Vec.filled<f64>(FREQS, 0.0)
+    for k in 0..FREQS {
+        wl[k] = if k == 0 { c[1] - c[0] } else { c[k] - c[k - 1] }
+        wr[k] = if k + 1 == FREQS { c[FREQS - 1] - c[FREQS - 2] } else { c[k + 1] - c[k] }
+    }
+    let n = 2 * t - 1
+    let w = 2 * FREQS
+    let out = Vec.filled<f32>(n * w, 0.0)
+    let b = ears.par.block(n, n * w * 200)
+    std.tasks.par_for_chunks_mut(mut out, b * w, { i: u64, mut o: [f32] => {
+        for r in 0..o.len() / w {
+            let dt = (i * b + r).to_f64() - (t - 1).to_f64()
+            for k in 0..FREQS {
+                if dt == 0.0 {
+                    o[r * w + k] = 1.0
+                    continue
+                }
+                let t2 = dt * dt
+                let inv = 1.0 / (0.5 * (wl[k] + wr[k]))
+                let (s0, c0) = (c[k] * dt).sin_cos()
+                let (s1, c1) = ((c[k] - wr[k]) * dt).sin_cos()
+                let (s2, c2) = ((c[k] + wl[k]) * dt).sin_cos()
+                o[r * w + k] = (((c0 - c1) / (wr[k] * t2) + (c0 - c2) / (wl[k] * t2)) * inv).to_f32()
+                o[r * w + FREQS + k] = (((s0 - s1) / (wr[k] * t2) + (s0 - s2) / (wl[k] * t2)) * inv).to_f32()
+            }
+        }
+    } })
+    out
+}
+
+/// x += FF(x).
+fn FeedForward.add_to(f: FeedForward, mut x: [f32], t: u64) needs { std.tasks.Tasks } {
+    let d = x.len() / t
+    let b = ears.par.block(t, 2 * t * d * f.inp.n())
+    std.tasks.par_for_chunks_mut(mut x, b * d, { i: u64, mut o: [f32] => {
+        let r = o.len() / d
+        let h = f.inp.here(o, r)
+        ears.num.silu(mut h)
+        ears.num.add(mut o, f.out.here(h, r))
+    } })
+}
+
+/// Row r of the running mean of `x` (rows of d), each channel times its weight, added to row r of `y`.
+fn add_mean(mut y: [f32], x: [f32], w: [f32]) {
+    let d = w.len()
+    let sum = Vec.filled<f32>(d, 0.0)
+    for r in 0..x.len() / d {
+        ears.num.add(mut sum, x[r * d..(r + 1) * d])
+        let inv: f32 = 1.0 / (r + 1).to_f32()
+        for c in 0..d { y[r * d + c] += sum[c] * inv * w[c] }
+    }
+}
+
+/// x += Conv(x).
+fn Conv.add_to(s: Conv, mut x: [f32], t: u64) needs { std.tasks.Tasks } {
+    let d = s.dim
+    let k = s.kernel
+    let louder = x.to_vec()
+    ears.num.scale(mut louder, 3.0)
+    let z = s.inp.apply(louder, t)
+    // half of it goes on, after k - 1 empty rows; the other half is a gate
+    let pad = Vec.with_capacity<f32>((k - 1 + t) * d)
+    pad.append_copy(Vec.filled<f32>((k - 1) * d, 0.0))
+    for i in 0..t { ears.num.append(mut pad, z[2 * i * d..(2 * i + 1) * d]) }
+    let h = Vec.filled<f32>(t * d, 0.0)
+    let b = ears.par.block(t, t * d * k)
+    std.tasks.par_for_chunks_mut(mut h, b * d, { c: u64, mut o: [f32] => {
+        for r in 0..o.len() / d {
+            let i = c * b + r
+            ears.zip.taps(mut o[r * d..(r + 1) * d], s.w, pad[i * d..(i + k) * d], k)
+        }
+    } })
+    add_mean(mut h, pad[(k - 1) * d..(k - 1 + t) * d], s.mean)
+    let b = ears.par.block(t, t * d * (d + 32))
+    std.tasks.par_for_chunks_mut(mut x, b * d, { c: u64, mut o: [f32] => {
+        let rows = o.len() / d
+        let y = h[c * b * d..(c * b + rows) * d].to_vec()
+        for r in 0..rows {
+            let g = z[(2 * (c * b + r) + 1) * d..(2 * (c * b + r) + 2) * d].to_vec()
+            ears.num.sigmoids(mut g)
+            ears.num.times(mut y[r * d..(r + 1) * d], g)
+        }
+        ears.num.silu(mut y)
+        ears.num.add(mut o, s.out.here(y, rows))
+    } })
+}
+
+/// x += Attention: `before` (x before the last block) asks and answers, x gives the values.
+fn Attention.add_to(a: Attention, before: [f32], mut x: [f32], t: u64, basis: [f32], reach: Reach) needs { std.tasks.Tasks } {
+    let d = x.len() / t
+    let h = a.heads
+    let vdim = h * a.vd
+    let lags = 2 * t - 1
+    let q = before.to_vec()
+    a.norm.apply(mut q, d)
+    let qkp = a.qkp.apply(q, t)
+    let rows = h * a.pd
+    let rel = ears.linear.Packed.from_rows(basis, lags, 2 * FREQS).times(a.rel, rows, [])
+    let vg = a.vg.apply(x, t)
+    let v = Vec.with_capacity<f32>(t * vdim)
+    let g = Vec.with_capacity<f32>(t * vdim)
+    for i in 0..t {
+        ears.num.append(mut v, vg[(3 * i + 1) * vdim..(3 * i + 2) * vdim])
+        ears.num.append(mut g, vg[(3 * i + 2) * vdim..(3 * i + 3) * vdim])
+    }
+    ears.num.sigmoids(mut v)
+    ears.num.sigmoids(mut g)
+    for i in 0..t { ears.num.times(mut v[i * vdim..(i + 1) * vdim], vg[3 * i * vdim..(3 * i + 1) * vdim]) }
+    let one = t * a.vd
+    let apart = Vec.filled<f32>(h * one, 0.0)
+    let b = ears.par.block(h, h * t * t * (a.qd + a.vd + 2 * a.pd) * 2)
+    std.tasks.par_for_chunks_mut(mut apart, b * one, { c: u64, mut o: [f32] => {
+        for i in 0..o.len() / one { a.one_head(c * b + i, qkp, rel, v, t, reach, mut o[i * one..(i + 1) * one]) }
+    } })
+    let o = Vec.with_capacity<f32>(t * vdim)
+    for i in 0..t { for hh in 0..h { ears.num.append(mut o, apart[(hh * t + i) * a.vd..(hh * t + i + 1) * a.vd]) } }
+    add_mean(mut o, v, a.mean)
+    ears.num.times(mut o, g)
+    ears.num.add(mut x, a.out.apply(o, t))
+}
+
+/// What head `hh` takes from the values: t x vd.
+fn Attention.one_head(a: Attention, hh: u64, qkp: [f32], rel: [f32], v: [f32], t: u64, reach: Reach, mut out: [f32]) {
+    let qd = a.qd
+    let pd = a.pd
+    let qdim = a.heads * qd
+    let w = 2 * qdim + a.heads * pd
+    let lags = 2 * t - 1
+    let q = Vec.with_capacity<f32>(t * qd)
+    let k = Vec.with_capacity<f32>(t * qd)
+    for i in 0..t {
+        ears.num.append(mut q, qkp[i * w + hh * qd..i * w + (hh + 1) * qd])
+        ears.num.append(mut k, qkp[i * w + qdim + hh * qd..i * w + qdim + (hh + 1) * qd])
+    }
+    ears.num.scale(mut k, 1.0 / qd.to_f32().sqrt())
+    let s = ears.linear.Packed.from_rows(k, t, qd).times(q, t, [])
+    let p = rel[hh * pd * lags..(hh + 1) * pd * lags]
+    let at = Vec.filled<f32>(t, 0.0)
+    for i in 0..t {
+        // query i sees key j at relative position row t - 1 - i + j
+        for j in 0..t { at[j] = 0.0 }
+        for c in 0..pd {
+            let n0 = c * lags + t - 1 - i
+            ears.num.axpy1(mut at, qkp[i * w + 2 * qdim + hh * pd + c], p[n0..n0 + t])
+        }
+        ears.num.add(mut s[i * t..(i + 1) * t], at)
+        if reach.chunk > 0 {
+            let mine = i / reach.chunk
+            let lo = if mine > reach.left { (mine - reach.left) * reach.chunk } else { 0 }
+            let hi = (mine + 1) * reach.chunk
+            for j in 0..t { if j < lo || j >= hi { s[i * t + j] = -1000.0 } }
+        }
+        ears.num.softmax(mut s[i * t..(i + 1) * t])
+    }
+    ears.linear.Packed.from_cols_at(v, a.heads * a.vd, hh * a.vd, t, a.vd).run(s, t, [], mut out)
+}
+
+fn Layer.forward(l: Layer, mut x: [f32], t: u64, basis: [f32], reach: Reach) needs { std.tasks.Tasks } {
+    let d = x.len() / t
+    let orig = x.to_vec()
+    l.ff1.add_to(mut x, t)
+    l.attn.add_to(orig, mut x, t, basis, reach)
+    if l.conv is .Some(c) { c.add_to(mut x, t) }
+    if l.ff2 is .Some(f) { f.add_to(mut x, t) }
+    for i in 0..x.len() { x[i] = orig[i] + 0.25 * (x[i] - orig[i]) }
+    l.norm.apply(mut x, d)
+    for i in 0..x.len() { x[i] = x[i].clamp(-5.0, 5.0) }
+}
+
+/// `x`: t rows at the encoder's rate; the stack sees `ds` of them as one.
+fn Stack.forward(s: Stack, mut x: [f32], t: u64, chunk: u64, left: u64) needs { std.tasks.Tasks } {
+    let t = t / s.ds
+    let reach = Reach { chunk: chunk / s.ds, left }
+    let y = s.proj.apply(x, t)
+    let sum = y.clone()
+    ears.num.scale(mut sum, s.residual[0])
+    ears.num.scale(mut y, s.input_scale)
+    let basis = positions(t)
+    for l in 0..s.layers.len() {
+        s.layers[l].forward(mut y, t, basis, reach)
+        ears.num.axpy1(mut sum, s.residual[l + 1], y)
+    }
+    ears.num.add(mut x, s.back.apply(sum, t))
+}
+
+pub fn Zap.dim_in(z: Zap) -> u64 { z.d0 }
+pub fn Zap.dim_out(z: Zap) -> u64 { z.d0 * z.out_ds }
+
+/// Features (t x 80) to rows of `dim_out` values, and how many. `chunk` 0: every frame sees all the
+/// others; else those of its chunk and of the `left` frames before.
+pub fn Zap.encode(z: Zap, feats: [f32], t: u64, lang: [f32], chunk: u64, left: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+    if t < 9 { return (Vec.new<f32>(), 0) }
+    let d = z.d0
+    let (rows, tc) = z.embed.convs(feats, t, 3)
+    let x = z.embed.convnext(rows, tc + 6)
+    let e = z.embed.finish(x, tc)
+    ears.num.scale(mut e, 0.15)
+    ears.model.add_to_rows(mut e, lang)
+    // whole steps of the slowest stack: the last frame again
+    let whole = (tc + z.ds_max - 1) / z.ds_max * z.ds_max
+    let last = e[(tc - 1) * d..tc * d].to_vec()
+    for _ in tc..whole { e.append_copy(last) }
+    for s in z.stacks { s.forward(mut e, whole, chunk, if chunk > 0 { left / chunk } else { 0 }) }
+    let n = (tc + z.out_ds - 1) / z.out_ds
+    e.truncate(n * z.dim_out())
+    z.norm.apply(mut e, z.dim_out())
+    (e, n)
+}
+
+// ---- reading it from the file
+
+fn RmsNorm.load(w: ears.tensors.Tensors, k: str) -> RmsNorm fails { ears.tensors.Wrong } {
+    let eps = w.scalar("$k.eps")?
+    RmsNorm { scale: w.scalar("$k.scale")?, eps2: (eps * eps).max(0.000000000001) }
+}
+
+fn SeqNorm.load(w: ears.tensors.Tensors, k: str) -> SeqNorm fails { ears.tensors.Wrong } {
+    let rms = w.scalar("$k.ballast_rms")?
+    let frames = 100.0 * w.scalar("$k.ballast_frames")?.abs()
+    SeqNorm { scale: w.scalar("$k.scale")?, offset: w.scalar("$k.offset")?, frames, sum: frames * rms * rms }
+}
+
+fn FeedForward.load(w: ears.tensors.Tensors, k: str, dim: u64) -> FeedForward fails { ears.tensors.Wrong } {
+    let inp = w.linear("$k.in_proj", true, 0, dim)?
+    let out = w.linear("$k.out_proj", true, dim, inp.n())?
+    FeedForward { inp, out }
+}
+
+fn Stack.load(w: ears.tensors.Tensors, s: u64, d0: u64) -> Stack fails { ears.tensors.Wrong } {
+    let dim = w.setting("encoder_dim.$s", 4, 4096)?
+    let nl = w.setting("num_encoder_layers.$s", 1, 64)?
+    let ds = w.setting("downsampling_factor.$s", 1, 64)?
+    let heads = w.setting("num_heads.$s", 1, 64)?
+    let qd = w.setting("query_head_dim.$s", 1, 1024)?
+    let vd = w.setting("value_head_dim.$s", 1, 1024)?
+    let pd = w.setting("pos_head_dim.$s", 1, 1024)?
+    let kernel = w.setting("cnn_module_kernel.$s", 0, 255)?
+    let base = "encoder.encoders.$s"
+    let wide = d0 * ds
+    let m = w.vec("$base.proj.weight", dim * wide)?
+    let layers = Vec.new<Layer>()
+    for l in 0..nl {
+        let p = "$base.layers.$l"
+        let attn = Attention {
+            norm: RmsNorm.load(w, "$p.self_attn.in_norm")?,
+            qkp: w.linear("$p.self_attn.qkp_in_proj", true, heads * (2 * qd + pd), dim)?,
+            rel: w.vec("$p.self_attn.rel_pos.weight", heads * pd * 2 * FREQS)?,
+            vg: w.linear("$p.self_attn.vg_in_proj", true, 3 * heads * vd, dim)?,
+            mean: w.vec("$p.self_attn.weighted_mean.weights", heads * vd)?,
+            out: w.linear("$p.self_attn.out_proj", true, dim, heads * vd)?,
+            heads,
+            qd,
+            pd,
+            vd,
+        }
+        let conv: Option<Conv> = .None
+        let ff2: Option<FeedForward> = .None
+        if kernel > 0 {
+            conv = .Some(Conv {
+                inp: w.linear("$p.conv_module.in_proj", true, 2 * dim, dim)?,
+                w: ears.num.transpose(w.vec("$p.conv_module.depthwise_conv.weight", dim * kernel)?, dim, kernel),
+                mean: w.vec("$p.conv_module.weighted_mean.weights", dim)?,
+                out: w.linear("$p.conv_module.out_proj", true, dim, dim)?,
+                dim,
+                kernel,
+            })
+            ff2 = .Some(FeedForward.load(w, "$p.feed_forward2", dim)?)
+        }
+        layers.push(Layer { ff1: FeedForward.load(w, "$p.feed_forward1", dim)?, attn, conv, ff2, norm: SeqNorm.load(w, "$p.norm")? })
+    }
+    Stack {
+        ds,
+        dim,
+        proj: ears.linear.Linear { w: .F32(ears.linear.Packed.from_rows(m, dim, wide)), b: Vec.new<f32>() },
+        back: ears.linear.Linear { w: .F32(ears.linear.Packed.from_cols_at(m, wide, 0, dim, wide)), b: Vec.new<f32>() },
+        input_scale: w.scalar("$base.input_scale")?,
+        residual: w.vec("$base.residual_scales", nl + 1)?,
+        layers,
+    }
+}
+
+pub fn Zap.load(w: ears.tensors.Tensors) -> Zap fails { ears.tensors.Wrong } {
+    let ns = w.setting("n_stacks", 1, 16)?
+    let d0 = w.setting("encoder_dim.0", 4, 4096)?
+    let out_ds = if w.maybe("output_downsampling_factor") is .Some(_) { w.setting("output_downsampling_factor", 1, 16)? } else { 2 }
+    let stacks = Vec.new<Stack>()
+    let ds_max: u64 = 1
+    for s in 0..ns {
+        stacks.push(Stack.load(w, s, d0)?)
+        if stacks[s].ds > ds_max { ds_max = stacks[s].ds }
+    }
+    for s in stacks { if ds_max % s.ds != 0 { fail ears.tensors.shape() } }
+    if ds_max % out_ds != 0 { fail ears.tensors.shape() }
+    Zap {
+        embed: ears.zip.Embed.load(w, d0, ["0", "3", "5"], [16, 64], true)?,
+        stacks,
+        norm: RmsNorm.load(w, "encoder.out_norm")?,
+        d0,
+        ds_max,
+        out_ds,
+    }
+}
