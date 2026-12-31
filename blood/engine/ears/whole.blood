@@ -182,3 +182,11 @@ test "pieces are cut at the longest silence" {
     assert pieces(s, 1) == [(100, 515), (530, 1112), (1112, 1500)]
     assert pieces([false, false], 4) == []
 }
+
+test "the silence between two pieces is of the first" {
+    let s: Vec<bool> = []
+    for i in 0..1500u64 { s.push(i >= 100 && !(i >= 500 && i < 530) && i < 1400) }
+    let cuts = pieces(s, 1)
+    assert voice_from(s, cuts[0].1) == cuts[1].0
+    assert voice_from(s, 1450) == 1500
+}
