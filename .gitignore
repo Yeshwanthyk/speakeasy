@@ -2,6 +2,7 @@
 .pi/
 build/
 .build/
+.wrangler/
 **/.DS_Store
 **/target/
 

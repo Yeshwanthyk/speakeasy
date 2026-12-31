@@ -1,0 +1,92 @@
+; waves: steps nine rows of 512 f32 heights as a damped, tensioned sheet. See intent.md.
+0000: 00 61 73 6d 01 00 00 00                         ; \0asm, version 1
+0008: 01 86 80 80 80 00                               ; type section, size 6
+000e: 01 60 02 7d 7d 00                               ; T0: (f32, f32) -> ()
+0014: 03 82 80 80 80 00                               ; function section, size 2
+001a: 01 00                                           ; F0: T0
+001c: 05 84 80 80 80 00                               ; memory section, size 4
+0022: 01 01 01 01                                     ; 1 page, max 1
+0026: 07 91 80 80 80 00                               ; export section, size 17
+002c: 02                                              ; 2 exports
+002d: 06 6d 65 6d 6f 72 79 02 00                      ; "memory"
+0036: 04 73 74 65 70 00 00                            ; "step"
+003d: 0a 86 82 80 80 00                               ; code section, size 262
+0043: 01                                              ; 1 body
+; === Func 0: step(tension: f32, coupling: f32) -> (), slot 256 B ===
+0044: 80 82 80 80 00                                  ; body_size = 256
+0049: 02 01 7f 03 7b                                  ; locals: i32 p(2), v128 tension(3), coupling(4), height(5)
+004e: 20 00                                           ; local.get 0
+0050: fd 13                                           ; f32x4.splat
+0052: 21 03                                           ; local.set 3
+0054: 20 01                                           ; local.get 1
+0056: fd 13                                           ; f32x4.splat
+0058: 21 04                                           ; local.set 4
+005a: 03 40                                           ; loop over velocities
+005c: 20 02                                           ; local.get 2 (store address)
+005e: 20 02                                           ; local.get 2
+0060: fd 00 04 80 a0 01                               ; v128.load offset=20480 (velocity)
+0066: 20 02                                           ; local.get 2
+0068: fd 00 02 fc 0f                                  ; v128.load offset=2044 (left)
+006d: 20 02                                           ; local.get 2
+006f: fd 00 02 84 10                                  ; v128.load offset=2052 (right)
+0074: fd e4 01                                        ; f32x4.add
+0077: 20 02                                           ; local.get 2
+0079: fd 00 04 80 10                                  ; v128.load offset=2048 (height)
+007e: 22 05                                           ; local.tee 5
+0080: 20 05                                           ; local.get 5
+0082: fd e4 01                                        ; f32x4.add
+0085: fd e5 01                                        ; f32x4.sub
+0088: 20 03                                           ; local.get 3
+008a: fd e6 01                                        ; f32x4.mul
+008d: fd e4 01                                        ; f32x4.add
+0090: 20 02                                           ; local.get 2
+0092: fd 00 04 00                                     ; v128.load offset=0 (row above)
+0096: 20 02                                           ; local.get 2
+0098: fd 00 04 80 20                                  ; v128.load offset=4096 (row below)
+009d: fd e4 01                                        ; f32x4.add
+00a0: 20 05                                           ; local.get 5
+00a2: 20 05                                           ; local.get 5
+00a4: fd e4 01                                        ; f32x4.add
+00a7: fd e5 01                                        ; f32x4.sub
+00aa: 20 04                                           ; local.get 4
+00ac: fd e6 01                                        ; f32x4.mul
+00af: fd e4 01                                        ; f32x4.add
+00b2: 20 02                                           ; local.get 2
+00b4: 41 ff 0f                                        ; i32.const 2047
+00b7: 71                                              ; i32.and
+00b8: fd 00 04 80 a0 02                               ; v128.load offset=36864 (damping)
+00be: fd e6 01                                        ; f32x4.mul
+00c1: fd 0b 04 80 a0 01                               ; v128.store offset=20480
+00c7: 20 02                                           ; local.get 2
+00c9: 41 10                                           ; i32.const 16
+00cb: 6a                                              ; i32.add
+00cc: 22 02                                           ; local.tee 2
+00ce: 41 80 f0 00                                     ; i32.const 14336
+00d2: 49                                              ; i32.lt_u
+00d3: 0d 00                                           ; br_if 0
+00d5: 0b                                              ; end
+00d6: 41 00                                           ; i32.const 0
+00d8: 21 02                                           ; local.set 2
+00da: 03 40                                           ; loop over heights
+00dc: 20 02                                           ; local.get 2 (store address)
+00de: 20 02                                           ; local.get 2
+00e0: fd 00 04 80 10                                  ; v128.load offset=2048 (height)
+00e5: 20 02                                           ; local.get 2
+00e7: fd 00 04 80 a0 01                               ; v128.load offset=20480 (velocity)
+00ed: fd e4 01                                        ; f32x4.add
+00f0: fd 0b 04 80 10                                  ; v128.store offset=2048
+00f5: 20 02                                           ; local.get 2
+00f7: 41 10                                           ; i32.const 16
+00f9: 6a                                              ; i32.add
+00fa: 22 02                                           ; local.tee 2
+00fc: 41 80 f0 00                                     ; i32.const 14336
+0100: 49                                              ; i32.lt_u
+0101: 0d 00                                           ; br_if 0
+0103: 0b                                              ; end
+0104: 0f                                              ; return
+0105: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ; slack
+0115: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ; slack
+0125: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ; slack
+0135: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ; slack
+0145: 00 00 00                                        ; slack
+0148: 0b                                              ; end
