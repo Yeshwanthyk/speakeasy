@@ -57,26 +57,49 @@ final class OverlayModelTests: XCTestCase {
         _ = model.record(showsLiveText: false)
         XCTAssertEqual(
             model.fail("Transcription failed"),
-            .presentError(token: 1, duration: OverlayModel.errorDisplayDuration)
+            .presentBriefly(token: 1, duration: OverlayModel.errorDisplayDuration)
         )
         XCTAssertEqual(model.displayedText, "Transcription failed")
         XCTAssertEqual(model.hide(), .noChange, "A late hide must not cut the error short")
-        XCTAssertEqual(model.expireError(token: 0), .noChange)
-        XCTAssertEqual(model.expireError(token: 1), .dismiss)
+        XCTAssertEqual(model.expire(token: 0), .noChange)
+        XCTAssertEqual(model.expire(token: 1), .dismiss)
         XCTAssertFalse(model.isVisible)
-        XCTAssertEqual(model.expireError(token: 1), .noChange)
+        XCTAssertEqual(model.expire(token: 1), .noChange)
+    }
+
+    func testCheckHoldsThroughTheLateHideThenExpires() {
+        var model = OverlayModel()
+        XCTAssertEqual(model.finish(), .noChange, "Nothing on screen, nothing to confirm")
+        _ = model.record(showsLiveText: true)
+        model.adopt("hello there")
+        _ = model.process()
+        XCTAssertEqual(model.finish(), .presentBriefly(token: 1, duration: OverlayModel.doneDisplayDuration))
+        XCTAssertEqual(model.phase, .done)
+        XCTAssertNil(model.displayedText)
+        XCTAssertEqual(model.hide(), .noChange, "The coordinator hides right after the paste")
+        XCTAssertEqual(model.expire(token: 1), .dismiss)
+        XCTAssertEqual(model.phase, .hidden)
+    }
+
+    func testNewRecordingSupersedesTheCheck() {
+        var model = OverlayModel()
+        _ = model.record(showsLiveText: false)
+        _ = model.finish()
+        XCTAssertEqual(model.record(showsLiveText: false), .present)
+        XCTAssertEqual(model.expire(token: 1), .noChange)
+        XCTAssertEqual(model.phase, .recording)
     }
 
     func testNewRecordingSupersedesPendingErrorExpiry() {
         var model = OverlayModel()
         _ = model.fail("Transcript could not be saved")
         _ = model.record(showsLiveText: false)
-        XCTAssertEqual(model.expireError(token: model.errorToken), .noChange)
+        XCTAssertEqual(model.expire(token: model.holdToken), .noChange)
         XCTAssertEqual(model.phase, .recording)
 
         XCTAssertEqual(
             model.fail("  "),
-            .presentError(token: 2, duration: OverlayModel.errorDisplayDuration)
+            .presentBriefly(token: 2, duration: OverlayModel.errorDisplayDuration)
         )
         XCTAssertEqual(model.phase, .error(OverlayModel.fallbackErrorMessage))
     }

@@ -1787,6 +1787,10 @@ final class AppCoordinator: @unchecked Sendable {
             }
         }
 
+        // After the paste, so the check never delays the text.
+        if outcome == .eventsPosted {
+            MainActor.assumeIsolated { recordingFeedback.showInserted() }
+        }
         notifyDeliveryOutcome(outcome, operation: .paste, target: target)
         return outcome
     }

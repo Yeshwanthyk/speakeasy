@@ -44,7 +44,7 @@ struct SettingsCorrectionActions {
     var suggestions: () -> [LearnedSubstitution]
     var accept: (LearnedSubstitution) async -> Bool
     var dismiss: (LearnedSubstitution) -> Void
-    /// The user's current corrections, to name dictionary hits on the Advanced page.
+    /// The user's current corrections, to name dictionary hits on the Stats page.
     var list: @MainActor () -> [TranscriptCorrection] = { [] }
 
     static let none = SettingsCorrectionActions(

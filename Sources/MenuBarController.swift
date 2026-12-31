@@ -29,23 +29,20 @@ private enum MenuBarActivity {
     }
 }
 
-/// One native-looking row: a status dot in the leading gutter, the status
-/// in line with the item titles, and the shortcut where key equivalents sit.
-/// While recording, a level bar takes the shortcut's place.
+/// One native-looking row: a status dot in the leading gutter and the status
+/// in line with the item titles. While recording, the overlay's level bars sit
+/// where key equivalents do.
 private final class MenuHeaderView: NSView {
     private static let height: CGFloat = 30
     /// Where icon-less menu item titles start, measured on macOS 26.
     private static let titleInset: CGFloat = 18
     private static let trailingInset: CGFloat = 14
-    private static let levelBarWidth: CGFloat = 64
 
     private let statusDot = NSView()
     private let statusLabel = NSTextField(labelWithString: "")
-    private let shortcutLabel: NSTextField
-    private let levelBar = MenuLevelBar()
+    private let levelBars = MenuLevelBars()
 
-    init(width: CGFloat, activity: MenuBarActivity, shortcut: DictationShortcut) {
-        shortcutLabel = NSTextField(labelWithString: shortcut.displayName)
+    init(width: CGFloat, activity: MenuBarActivity) {
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: Self.height))
         // NSMenu widens custom views to the widest row; keep the right edge pinned.
         autoresizingMask = [.width]
@@ -65,29 +62,17 @@ private final class MenuHeaderView: NSView {
         statusLabel.frame = NSRect(x: Self.titleInset - 2, y: textY, width: width / 2, height: lineHeight)
         addSubview(statusLabel)
 
-        shortcutLabel.font = font
-        shortcutLabel.textColor = .tertiaryLabelColor
-        shortcutLabel.alignment = .right
-        shortcutLabel.toolTip = "\(shortcut.accessibilityName) starts and stops dictation"
-        let shortcutWidth = min(ceil(shortcutLabel.intrinsicContentSize.width), 140)
-        shortcutLabel.frame = NSRect(
-            x: width - Self.trailingInset - shortcutWidth + 2,
-            y: textY,
-            width: shortcutWidth,
-            height: lineHeight
+        let barsWidth = RecordingIndicatorGeometry.barsWidth
+        let barsHeight = RecordingIndicatorGeometry.barsHeight
+        levelBars.frame = NSRect(
+            x: width - Self.trailingInset - barsWidth,
+            y: (Self.height - barsHeight) / 2,
+            width: barsWidth,
+            height: barsHeight
         )
-        shortcutLabel.autoresizingMask = [.minXMargin]
-        addSubview(shortcutLabel)
-
-        levelBar.frame = NSRect(
-            x: width - Self.trailingInset - Self.levelBarWidth,
-            y: (Self.height - 4) / 2,
-            width: Self.levelBarWidth,
-            height: 4
-        )
-        levelBar.autoresizingMask = [.minXMargin]
-        levelBar.setAccessibilityLabel("Microphone input level")
-        addSubview(levelBar)
+        levelBars.autoresizingMask = [.minXMargin]
+        levelBars.setAccessibilityLabel("Microphone input level")
+        addSubview(levelBars)
 
         update(activity: activity, level: 0)
     }
@@ -104,25 +89,37 @@ private final class MenuHeaderView: NSView {
             setAccessibilityLabel("Speakeasy, \(activity.title)")
         }
         let recording = activity == .listening
-        shortcutLabel.isHidden = recording
-        levelBar.isHidden = !recording
-        levelBar.level = recording ? level : 0
+        levelBars.isHidden = !recording
+        if recording { levelBars.show(level: level) }
     }
 }
 
-/// A thin capsule meter shown in the header while recording.
-private final class MenuLevelBar: NSView {
-    var level: Float = 0 {
-        didSet { if oldValue != level { needsDisplay = true } }
+/// The recording overlay's level bars, drawn for the menu header.
+private final class MenuLevelBars: NSView {
+    private var amplitudes = RecordingIndicatorGeometry.barMultipliers.map { _ in CGFloat(0) }
+
+    func show(level: Float) {
+        amplitudes = RecordingIndicatorGeometry.speakingAmplitudes(
+            level: CGFloat(level),
+            elapsed: ProcessInfo.processInfo.systemUptime,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        )
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = bounds.height / 2
-        NSColor.labelColor.withAlphaComponent(0.12).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-        let width = max(bounds.height, bounds.width * CGFloat(min(max(level, 0), 1)))
-        NSColor.systemRed.setFill()
-        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: width, height: bounds.height), xRadius: radius, yRadius: radius).fill()
+        let width = RecordingIndicatorGeometry.barWidth
+        NSColor.labelColor.setFill()
+        for (index, amplitude) in amplitudes.enumerated() {
+            let height = width + (bounds.height - width) * amplitude
+            let bar = NSRect(
+                x: CGFloat(index) * (width + RecordingIndicatorGeometry.barSpacing),
+                y: (bounds.height - height) / 2,
+                width: width,
+                height: height
+            )
+            NSBezierPath(roundedRect: bar, xRadius: width / 2, yRadius: width / 2).fill()
+        }
     }
 }
 
@@ -337,7 +334,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             title: recording ? "Stop Dictation" : "Start Dictation",
             action: #selector(toggleDictationAction)
         )
-        dictate.image = Self.symbol(recording ? "stop.circle" : "record.circle", accessibilityDescription: dictate.title)
+        dictate.badge = NSMenuItemBadge(string: currentDictationShortcut().displayName)
         // While a transcription runs, only cancelling is possible.
         dictate.isEnabled = recording || !cancelAvailable
         menu.addItem(dictate)
@@ -417,8 +414,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let item = NSMenuItem(title: "Speakeasy", action: nil, keyEquivalent: "")
         let header = MenuHeaderView(
             width: Self.menuWidth,
-            activity: currentActivity(),
-            shortcut: currentDictationShortcut()
+            activity: currentActivity()
         )
         item.view = header
         headerView = header
@@ -484,7 +480,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             item.isEnabled = enabled
             microphones.addItem(item)
         }
-        menu.addItem(submenuItem(title: "Microphone", symbol: "mic", submenu: microphones))
+        menu.addItem(submenuItem(
+            title: "Microphone",
+            value: devices.first { $0.uid == selectedUID }?.name,
+            submenu: microphones
+        ))
 
         let models = NSMenu()
         models.autoenablesItems = false
@@ -499,12 +499,13 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         models.addItem(.separator())
         models.addItem(actionItem(title: "All Models…", action: #selector(showModelsAction)))
-        menu.addItem(submenuItem(title: "Speech Model", symbol: "waveform", submenu: models))
+        menu.addItem(submenuItem(title: "Speech Model", value: selectedKind.settingsTitle, submenu: models))
     }
 
-    private func submenuItem(title: String, symbol: String, submenu: NSMenu) -> NSMenuItem {
+    /// A picker row that shows its current choice without opening.
+    private func submenuItem(title: String, value: String?, submenu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.image = Self.symbol(symbol, accessibilityDescription: title)
+        if let value { item.badge = NSMenuItemBadge(string: value) }
         item.submenu = submenu
         return item
     }

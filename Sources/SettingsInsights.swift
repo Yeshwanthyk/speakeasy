@@ -11,7 +11,7 @@ struct SettingsInsights: Equatable {
         let isToday: Bool
     }
 
-    /// A labelled count for the ranked lists on the Advanced page.
+    /// A labelled count for the ranked lists on the Stats page.
     struct Tally: Equatable, Identifiable {
         let id: String
         let count: Int

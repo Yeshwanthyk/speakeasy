@@ -5,39 +5,36 @@ import SwiftUI
 
 enum SettingsPage: String, CaseIterable, Identifiable {
     case general = "General"
-    case shortcut = "Shortcut"
     case microphone = "Microphone"
     case model = "Model"
     case corrections = "Corrections"
     case history = "History"
     case meetings = "Meetings"
-    case advanced = "Advanced"
+    case stats = "Stats"
 
     var id: String { rawValue }
 
     var symbol: String {
         switch self {
         case .general: return "gearshape"
-        case .shortcut: return "keyboard"
         case .microphone: return "mic"
         case .model: return "cpu"
         case .corrections: return "text.badge.checkmark"
         case .history: return "clock"
         case .meetings: return "person.2"
-        case .advanced: return "chart.bar"
+        case .stats: return "chart.bar"
         }
     }
 
     var subtitle: String {
         switch self {
         case .general: return "How dictation starts and what you see while you speak."
-        case .shortcut: return "The key that starts and stops dictation."
         case .microphone: return "Choose an input and check that it hears you."
         case .model: return "Speech recognition runs entirely on this Mac."
         case .corrections: return "Fix words the model gets wrong, automatically."
         case .history: return "Everything you've dictated, kept on this Mac."
         case .meetings: return "Record calls and keep transcripts of you and the other side."
-        case .advanced: return "Your dictation stats, measured locally."
+        case .stats: return "Your dictation stats, measured locally."
         }
     }
 }
@@ -95,7 +92,6 @@ struct SettingsView: View {
     private var page: some View {
         switch selection {
         case .general: GeneralPage(model: model)
-        case .shortcut: ShortcutPage(model: model)
         case .microphone: MicrophonePage(model: model)
         case .model: ModelPage(model: model)
         case .corrections: CorrectionsPage(model: model)
@@ -110,8 +106,9 @@ struct SettingsView: View {
                     detail: "Meetings are unavailable until Speakeasy finishes starting."
                 )
             }
-        case .advanced:
-            AdvancedPage(
+        case .stats:
+            StatsPage(
+                shortcut: model.shortcut.displayName,
                 summary: model.summary,
                 insights: model.insights,
                 typingWordsPerMinute: $model.typingWordsPerMinute,
@@ -247,10 +244,89 @@ private struct PageHeader: View {
 // MARK: - General
 
 private struct GeneralPage: View {
+    private static let emojiPickerNote: LocalizedStringKey = """
+    If fn also opens the emoji picker, set “Press 🌐 key to” to “Do Nothing”. \
+    [Open Keyboard Settings…](x-apple.systempreferences:com.apple.preference.keyboard)
+    """
+
     @ObservedObject var model: SettingsModel
 
     var body: some View {
+        VStack(alignment: .leading, spacing: SettingsMetrics.labelGap) {
+            dictationCard
+            if !model.canChangeShortcut {
+                SettingsNote(
+                    text: "Finish the current dictation to change the shortcut.",
+                    symbol: "exclamationmark.circle",
+                    color: .orange
+                )
+            }
+            if model.shortcut == .functionKey {
+                Text(Self.emojiPickerNote)
+                    .font(SettingsType.rowDetail)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SettingsMetrics.rowInset)
+            }
+        }
+
+        SettingsCard(title: "While you speak") {
+            HStack(spacing: 12) {
+                ForEach(OverlayStyle.allCases) { style in
+                    OverlayChoice(style: style, isSelected: model.overlayStyle == style) {
+                        model.chooseOverlayStyle(style)
+                    }
+                }
+            }
+            Divider()
+            ToggleRow(
+                title: "Show live transcript",
+                detail: "Your latest words in one line beside the indicator.",
+                isOn: Binding(get: { model.showsLiveTranscript }, set: { model.chooseLiveTranscript($0) })
+            )
+        }
+
+        if let markup = model.markup {
+            SettingsCard(title: "Draw while dictating") {
+                SettingsRow(
+                    "Mark up the screen",
+                    detail: model.markupEnabled
+                        ? "While dictating, hold ⇧ and move the pointer to draw."
+                        : "Hold ⇧ while dictating to draw on screen. Needs Screen Recording."
+                ) {
+                    if model.markupEnabled {
+                        Label("On", systemImage: "checkmark.circle.fill")
+                            .font(SettingsType.rowDetail)
+                            .foregroundColor(.green)
+                    } else {
+                        Button("Allow Screen Recording…", action: markup.enable)
+                    }
+                }
+            }
+        }
+    }
+    private var dictationCard: some View {
         SettingsCard(title: "Dictation") {
+            SettingsRow(
+                "Shortcut",
+                detail: model.mode == .pushToTalk
+                    ? "Hold to dictate, release to insert text."
+                    : "Press to start dictating, press again to insert text."
+            ) {
+                HStack(spacing: 8) {
+                    KeycapGroup(keys: [model.shortcut.displayName], compact: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Current shortcut: \(model.shortcut.displayName)")
+                    if model.shortcut != .defaultShortcut {
+                        Button("Reset to fn") { model.resetShortcutNow() }
+                    }
+                    Button("Change…") { model.changeShortcutNow() }
+                        .accessibilityLabel("Change shortcut")
+                }
+                .fixedSize()
+                .disabled(!model.canChangeShortcut)
+            }
+            Divider()
             SettingsRow(
                 "Mode",
                 detail: model.mode == .pushToTalk
@@ -272,41 +348,6 @@ private struct GeneralPage: View {
                     detail: "Tap fn twice quickly to keep dictating without holding it. Press fn again to finish.",
                     isOn: $model.doubleTapLockEnabled
                 )
-            }
-        }
-
-        SettingsCard(title: "Recording overlay") {
-            HStack(spacing: 12) {
-                ForEach(OverlayStyle.allCases) { style in
-                    OverlayChoice(style: style, isSelected: model.overlayStyle == style) {
-                        model.chooseOverlayStyle(style)
-                    }
-                }
-            }
-            Divider()
-            ToggleRow(
-                title: "Show live transcript",
-                detail: "Your latest words in one line beside the indicator. Off by default.",
-                isOn: Binding(get: { model.showsLiveTranscript }, set: { model.chooseLiveTranscript($0) })
-            )
-        }
-
-        if let markup = model.markup {
-            SettingsCard(title: "Draw while dictating") {
-                SettingsRow(
-                    "Mark up the screen",
-                    detail: model.markupEnabled
-                        ? "While dictating, hold ⇧ and move the pointer to draw."
-                        : "Hold ⇧ while dictating to draw on screen. Needs Screen Recording."
-                ) {
-                    if model.markupEnabled {
-                        Label("On", systemImage: "checkmark.circle.fill")
-                            .font(SettingsType.rowDetail)
-                            .foregroundColor(.green)
-                    } else {
-                        Button("Allow Screen Recording…", action: markup.enable)
-                    }
-                }
             }
         }
     }
@@ -341,37 +382,61 @@ private struct OverlayChoice: View {
 
     private var preview: some View {
         ZStack(alignment: style == .top ? .top : .bottom) {
-            LinearGradient(
-                colors: [Color.blue.opacity(0.35), Color.purple.opacity(0.3)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            )
-            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 9)
-                .frame(maxHeight: .infinity, alignment: .top)
+            Color.primary.opacity(0.07)
+            DesktopSketch()
             switch style {
             case .top:
-                MiniWave()
+                MiniWave(gap: 16)
                     .padding(.horizontal, 7)
                     .frame(height: 11)
                     .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.black)
+                        UnevenRoundedRectangle(bottomLeadingRadius: 4, bottomTrailingRadius: 4, style: .continuous)
+                            .fill(Color.black)
                     )
             case .bottom:
                 MiniWave()
                     .padding(.horizontal, 7)
                     .frame(height: 13)
-                    .background(Capsule().fill(Color.black.opacity(0.85)))
-                    .padding(.bottom, 10)
+                    .background(Capsule().fill(Color.black))
+                    .padding(.bottom, 8)
             }
         }
     }
 }
 
-/// The indicator in miniature: a recording dot and four level bars.
-private struct MiniWave: View {
-    private static let heights: [CGFloat] = [3, 6, 7, 4]
+/// A menu bar and a window with a few lines of text, in neutral tones.
+private struct DesktopSketch: View {
+    private static let lineWidths: [CGFloat] = [64, 82, 46]
 
     var body: some View {
-        HStack(spacing: 4) {
+        VStack(spacing: 12) {
+            Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 9)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Self.lineWidths, id: \.self) { width in
+                    Capsule().fill(Color.primary.opacity(0.14)).frame(width: width, height: 3)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .frame(width: 130, alignment: .leading)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(
+                UnevenRoundedRectangle(topLeadingRadius: 6, topTrailingRadius: 6, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The indicator in miniature: a recording dot and five level bars.
+private struct MiniWave: View {
+    private static let heights: [CGFloat] = [4, 6, 7, 5, 3]
+    /// Extra room between the dot and bars, for the notch.
+    var gap: CGFloat = 0
+
+    var body: some View {
+        HStack(spacing: 4 + gap) {
             Circle().fill(Color.red).frame(width: 4, height: 4)
             HStack(spacing: 1.5) {
                 ForEach(Array(Self.heights.enumerated()), id: \.offset) { item in
@@ -382,65 +447,7 @@ private struct MiniWave: View {
     }
 }
 
-// MARK: - Shortcut
-
-private struct ShortcutPage: View {
-    @ObservedObject var model: SettingsModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: SettingsMetrics.labelGap) {
-            SettingsCard {
-                SettingsRow(
-                    "Dictation shortcut",
-                    detail: model.mode == .pushToTalk
-                        ? "Hold to dictate, release to insert text."
-                        : "Press to start dictating, press again to insert text."
-                ) {
-                    KeycapGroup(keys: Self.keys(for: model.shortcut), compact: true)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Current shortcut: \(model.shortcut.displayName)")
-                }
-                Divider()
-                SettingsRow("Change shortcut") {
-                    HStack(spacing: 8) {
-                        Button("Reset to fn") { model.resetShortcutNow() }
-                            .disabled(!model.canChangeShortcut || model.shortcut == .defaultShortcut)
-                        Button("Change Shortcut…") { model.changeShortcutNow() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!model.canChangeShortcut)
-                    }
-                }
-            }
-            if !model.canChangeShortcut {
-                SettingsNote(
-                    text: "Finish the current dictation to change the shortcut.",
-                    symbol: "exclamationmark.circle",
-                    color: .orange
-                )
-            }
-        }
-
-        if model.shortcut == .functionKey {
-            SettingsCard(title: "Tip") {
-                SettingsRow(
-                    "Stop the emoji picker from opening",
-                    detail: "If pressing fn also opens emoji or macOS Dictation, set “Press 🌐 key to” to “Do Nothing” in Keyboard settings.",
-                    symbol: "globe"
-                ) {
-                    Button("Open Keyboard Settings…") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.keyboard") {
-                            NSWorkspace.shared.open(url)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    static func keys(for shortcut: DictationShortcut) -> [String] {
-        shortcut.keycapLabels
-    }
-}
+// MARK: - Shortcut keys
 
 extension DictationShortcut {
     /// One label per physical key, for keycap-style displays.
@@ -630,9 +637,10 @@ private struct ModelPage: View {
         }
 
         VStack(alignment: .leading, spacing: SettingsMetrics.labelGap) {
-            SettingsCard {
-                ForEach(Array(ASRModelKind.allCases.enumerated()), id: \.element.preferenceValue) { index, kind in
-                    if index > 0 { Divider() }
+            VStack(spacing: 0) {
+                ModelTableHeader()
+                ForEach(ASRModelKind.allCases, id: \.preferenceValue) { kind in
+                    Divider()
                     ModelRow(
                         kind: kind,
                         isActive: kind == model.modelKind,
@@ -642,11 +650,39 @@ private struct ModelPage: View {
                     ) { model.chooseModel(kind) }
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: SettingsMetrics.cardRadius, style: .continuous))
+            .settingsCardBackground()
             SettingsNote(
-                text: "Switching downloads and verifies the model if needed, then warms it up. Your current model keeps working until the new one is ready.",
-                symbol: "info.circle"
+                text: "Switching downloads the model if needed, then warms it up. Your current model keeps working until the new one is ready."
             )
         }
+    }
+}
+
+/// Column widths shared by the model table's header and rows.
+private enum ModelColumns {
+    static let mark: CGFloat = 18
+    static let rating: CGFloat = 60
+    static let size: CGFloat = 54
+    static let action: CGFloat = 88
+    static let spacing: CGFloat = 12
+}
+
+private struct ModelTableHeader: View {
+    var body: some View {
+        HStack(spacing: ModelColumns.spacing) {
+            Color.clear.frame(width: ModelColumns.mark, height: 1)
+            Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
+            Text("Speed").frame(width: ModelColumns.rating, alignment: .leading)
+            Text("Accuracy").frame(width: ModelColumns.rating, alignment: .leading)
+            Text("Size").frame(width: ModelColumns.size, alignment: .trailing)
+            Color.clear.frame(width: ModelColumns.action, height: 1)
+        }
+        .font(SettingsType.rowDetail)
+        .foregroundColor(.secondary)
+        .padding(.horizontal, SettingsMetrics.rowInset)
+        .padding(.vertical, 7)
+        .accessibilityHidden(true)
     }
 }
 
@@ -662,7 +698,6 @@ private struct ModelRow: View {
         var parts = [
             kind.displayName,
             kind.artifact.license,
-            SettingsFormat.bytes(kind.artifact.expectedByteCount),
             kind.settingsParameters,
         ]
         if usage > 0 { parts.append("\(usage.formatted()) dictations") }
@@ -670,49 +705,62 @@ private struct ModelRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: SettingsMetrics.rowControlGap) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: kind.settingsSymbol)
-                    .font(.system(size: 13))
-                    .foregroundColor(isActive ? .accentColor : .secondary)
-                    .frame(width: SettingsMetrics.rowIconWidth)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(kind.settingsTitle).font(SettingsType.rowTitleEmphasis)
-                    Text(kind.settingsTagline)
-                        .font(SettingsType.rowDetail)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 14) {
-                        RatingDots(title: "Speed", value: kind.settingsSpeed, tint: .accentColor)
-                        RatingDots(title: "Accuracy", value: kind.settingsAccuracy, tint: .accentColor)
-                    }
-                    .padding(.top, 2)
+        HStack(alignment: .center, spacing: ModelColumns.spacing) {
+            Button(action: select) { SelectionMark(isSelected: isActive) }
+                .buttonStyle(.plain)
+                .disabled(isBusy && !isActive)
+                .allowsHitTesting(!isActive)
+                .frame(width: ModelColumns.mark)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(kind.settingsTitle).font(SettingsType.rowTitleEmphasis)
+                Text(kind.settingsTagline)
+                    .font(SettingsType.rowDetail)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if isActive {
                     Text(facts)
                         .font(SettingsType.meta)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            RatingDots(title: "Speed", value: kind.settingsSpeed, tint: ratingTint)
+                .frame(width: ModelColumns.rating, alignment: .leading)
+            RatingDots(title: "Accuracy", value: kind.settingsAccuracy, tint: ratingTint)
+                .frame(width: ModelColumns.rating, alignment: .leading)
+            Text(SettingsFormat.bytes(kind.artifact.expectedByteCount))
+                .font(SettingsType.meta)
+                .foregroundColor(.secondary)
+                .frame(width: ModelColumns.size, alignment: .trailing)
             Group {
                 if isActive {
-                    Label("Active", systemImage: "checkmark.circle.fill")
-                        .font(SettingsType.rowTitle)
-                        .foregroundColor(.green)
+                    Label("Active", systemImage: "checkmark")
+                        .font(SettingsType.rowTitleEmphasis)
+                        .foregroundColor(.accentColor)
                 } else if isRequested {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text("Preparing…").font(SettingsType.rowDetail).foregroundColor(.secondary)
                     }
                 } else {
-                    Button("Use Model", action: select).disabled(isBusy)
+                    Button("Use", action: select)
+                        .disabled(isBusy)
+                        .accessibilityLabel("Use \(kind.settingsTitle)")
                 }
             }
+            .frame(width: ModelColumns.action, alignment: .trailing)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, SettingsMetrics.rowInset)
+        .padding(.vertical, SettingsMetrics.cardPaddingY)
+        .background(isActive ? Color.accentColor.opacity(0.08) : Color.clear)
         .accessibilityElement(children: .contain)
     }
+
+    /// Colour marks the active model only.
+    private var ratingTint: Color { isActive ? .accentColor : .secondary.opacity(0.7) }
 }
 
 extension ASRModelKind {
@@ -780,20 +828,18 @@ extension ASRModelKind {
     }
 }
 
-struct RatingDots: View {
+/// A score out of five; its column header names it.
+private struct RatingDots: View {
     let title: String
     let value: Int
     let tint: Color
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(SettingsType.rowDetail).foregroundStyle(.secondary)
-            HStack(spacing: 2) {
-                ForEach(0..<5, id: \.self) { index in
-                    Capsule()
-                        .fill(index < value ? tint : SettingsColors.subtleFill)
-                        .frame(width: 10, height: 4)
-                }
+        HStack(spacing: 2) {
+            ForEach(0..<5, id: \.self) { index in
+                Capsule()
+                    .fill(index < value ? tint : SettingsColors.subtleFill)
+                    .frame(width: 10, height: 4)
             }
         }
         .accessibilityElement()
@@ -1067,19 +1113,47 @@ private struct HistoryRow: View {
     }
 }
 
-// MARK: - Advanced
+// MARK: - Stats
 
-private struct AdvancedPage: View {
+private struct StatsPage: View {
+    let shortcut: String
     let summary: ProductivitySummary
     let insights: SettingsInsights
     @Binding var typingWordsPerMinute: Double
     let openCorrections: () -> Void
 
     var body: some View {
-        SavedCard(summary: summary, insights: insights, typingWordsPerMinute: $typingWordsPerMinute)
-        ActivityCard(days: insights.days)
-        FixedWordsCard(words: insights.fixedWords, openCorrections: openCorrections)
-        AppsCard(apps: insights.apps, total: insights.appTotal)
+        if summary.lifetimeDictations == 0 {
+            SettingsCard {
+                SettingsEmptyState(
+                    symbol: "chart.bar",
+                    title: "No dictations yet",
+                    detail: "Press \(shortcut) and speak. Time saved, your last 14 days, the words Speakeasy fixed and the apps you dictate into show up here."
+                )
+            }
+            SettingsCard(title: "Estimate") {
+                SettingsRow("Your typing speed", detail: "Used to work out time saved. Most people type 40.") {
+                    TypingSpeedStepper(wordsPerMinute: $typingWordsPerMinute, font: SettingsType.rowTitle.monospacedDigit())
+                }
+            }
+        } else {
+            SavedCard(summary: summary, insights: insights, typingWordsPerMinute: $typingWordsPerMinute)
+            ActivityCard(days: insights.days)
+            FixedWordsCard(words: insights.fixedWords, openCorrections: openCorrections)
+            AppsCard(apps: insights.apps, total: insights.appTotal)
+        }
+    }
+}
+
+private struct TypingSpeedStepper: View {
+    @Binding var wordsPerMinute: Double
+    let font: Font
+
+    var body: some View {
+        Stepper(value: $wordsPerMinute, in: TypingSpeedPreference.range, step: 5) {
+            Text("\(Int(wordsPerMinute)) wpm").font(font)
+        }
+        .fixedSize()
     }
 }
 
@@ -1088,8 +1162,6 @@ private struct SavedCard: View {
     let summary: ProductivitySummary
     let insights: SettingsInsights
     @Binding var typingWordsPerMinute: Double
-
-    private static let typingStep = 5.0
 
     var body: some View {
         SettingsCard {
@@ -1110,15 +1182,10 @@ private struct SavedCard: View {
                 )
                 VStack(alignment: .leading, spacing: 2) {
                     Text("You type").font(SettingsType.rowDetail).foregroundColor(.secondary)
-                    Stepper(
-                        value: $typingWordsPerMinute,
-                        in: TypingSpeedPreference.range,
-                        step: Self.typingStep
-                    ) {
-                        Text("\(Int(typingWordsPerMinute)) wpm")
-                            .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
-                    }
-                    .fixedSize()
+                    TypingSpeedStepper(
+                        wordsPerMinute: $typingWordsPerMinute,
+                        font: .system(size: 17, weight: .semibold, design: .rounded).monospacedDigit()
+                    )
                     Text("most people type 40").font(SettingsType.rowDetail).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
