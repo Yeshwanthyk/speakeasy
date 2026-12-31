@@ -1,0 +1,172 @@
+//! Words the speaker is likely to say: names and terms a recognizer seldom saw. A text being written gets a
+//! little likelier with every letter that spells one of them, and loses all of it when it turns out another word.
+namespace ears.vocab
+
+/// "▁" begins a word, as in the recognizers' pieces.
+const SPACE: str = "▁"
+
+/// An output that leads somewhere: which, to which place, and what it changes beside what all others lose.
+@derive(Copy)
+struct Step { k: u64, to: u64, gain: f32 }
+
+/// The words as a tree of letters. Place 0 is outside all of them.
+pub struct Vocab {
+    next: Vec<Vec<(u8, u64)>>,
+    /// What a text has gained at each place, and whether a word is whole there.
+    worth: Vec<f32>,
+    whole: Vec<bool>,
+    steps: Vec<Vec<Step>>,
+    /// For each output: a word before it is finished.
+    closes: Vec<bool>,
+    blank: u64,
+}
+
+pub fn Vocab.none() -> Vocab {
+    Vocab { next: Vec.new(), worth: Vec.new(), whole: Vec.new(), steps: Vec.new(), closes: Vec.new(), blank: 0 }
+}
+
+fn small(b: u8) -> u8 { if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+/// `words`: what to expect; `outputs`: what each output writes; `gain`: for each letter (log-probability).
+pub fn Vocab.new(words: [str], outputs: [str], blank: u64, gain: f32) -> Vocab {
+    let v = Vocab { next: [Vec.new()], worth: [0.0], whole: [false], steps: Vec.new(), closes: Vec.new(), blank }
+    for w in words {
+        if w.len() == 0 { continue }
+        let at: u64 = 0
+        let letters: f32 = 0.0
+        for b in std.bytes.of_str("$SPACE${w.replace(" ", SPACE)}") {
+            let c = small(b)
+            // the bytes of "▁" and those after the first of a letter count for nothing
+            if c < 128 { letters += 1.0 }
+            let to = v.child(at, c)
+            if to == 0 {
+                to = v.next.len()
+                v.next[at].push((c, to))
+                v.next.push(Vec.new())
+                v.worth.push(letters * gain)
+                v.whole.push(false)
+            }
+            at = to
+        }
+        v.whole[at] = true
+    }
+    if v.next.len() == 1 { return Vocab.none() }
+    for o in outputs { v.closes.push(!ears.text.any(o, { c => ears.text.alnum(c) }) || o.starts_with(SPACE)) }
+    for at in 0..v.next.len() {
+        let steps: Vec<Step> = []
+        for k in 0..outputs.len() {
+            if k == blank || outputs[k].len() == 0 { continue }
+            let to = v.walk(at, outputs[k])
+            if to == 0 && at > 0 { to = v.walk(0, outputs[k]) }
+            if to > 0 {
+                let on = at > 0 && v.walk(at, outputs[k]) > 0
+                // what is finished is kept, unless the longer word holds it too
+                let gain = v.worth[to] - if on && v.kept(at, k) { v.worth[at] } else { 0.0 }
+                steps.push(Step { k, to, gain })
+            }
+        }
+        v.steps.push(steps)
+    }
+    v
+}
+
+fn Vocab.child(v: Vocab, at: u64, c: u8) -> u64 {
+    for (b, to) in v.next[at] { if b == c { return to } }
+    0
+}
+
+/// Where the letters of `s` lead from `at`; 0: nowhere.
+fn Vocab.walk(v: Vocab, at: u64, s: str) -> u64 {
+    let n = at
+    for b in std.bytes.of_str(s) {
+        n = v.child(n, small(b))
+        if n == 0 { return 0 }
+    }
+    n
+}
+
+fn Vocab.kept(v: Vocab, at: u64, k: u64) -> bool { v.whole[at] && v.closes[k] }
+
+pub fn Vocab.is_empty(v: Vocab) -> bool { v.next.len() == 0 }
+
+/// The place after output `k`.
+pub fn Vocab.after(v: Vocab, at: u64, k: u64) -> u64 {
+    if v.is_empty() || k == v.blank { return at }
+    for s in v.steps[at] { if s.k == k { return s.to } }
+    0
+}
+
+/// Makes the outputs that go on with a word likelier.
+pub fn Vocab.favour(v: Vocab, at: u64, mut y: [f32]) {
+    if v.is_empty() { return }
+    if at > 0 {
+        for k in 0..y.len() { if k != v.blank && !v.kept(at, k) { y[k] -= v.worth[at] } }
+    }
+    for s in v.steps[at] { y[s.k] += s.gain }
+}
+
+/// What a text that ends at `at` was given for a word it did not finish.
+pub fn Vocab.owed(v: Vocab, at: u64) -> f32 { if v.is_empty() || v.whole[at] { 0.0 } else { v.worth[at] } }
+
+test "a word gains by its letters and gives it back when it is another" {
+    let v = Vocab.new(["debug", "Claude Code"], ["", "▁de", "bug", "part", "▁clau", "de", "▁code", ".", "s"], 0, 1.0)
+    let y = Vec.filled<f32>(9, 0.0)
+    v.favour(0, mut y)
+    assert y[1] == 2.0 && y[2] == 0.0 && y[4] == 4.0 && y[6] == 0.0
+    let at = v.after(0, 1)
+    assert v.owed(at) == 2.0
+    y = Vec.filled<f32>(9, 0.0)
+    v.favour(at, mut y)
+    assert y[0] == 0.0 && y[2] == 3.0 && y[3] == -2.0 && y[4] == 2.0
+    at = v.after(at, 2)
+    assert v.owed(at) == 0.0
+    y = Vec.filled<f32>(9, 0.0)
+    v.favour(at, mut y)
+    assert y[7] == 0.0 && y[8] == -5.0 && y[4] == 4.0
+    assert v.after(v.after(v.after(0, 4), 5), 6) > 0
+    assert Vocab.new([], ["a"], 0, 1.0).after(0, 0) == 0
+}
+
+fn letter(b: u8) -> bool { b >= 128 || (b >= 48 && b <= 57) || (small(b) >= 97 && small(b) <= 122) }
+
+/// `text` with each of `words` written the way it was given; a capital that begins a sentence stays.
+pub fn spelt(text: str, words: [str]) -> str {
+    let t = std.bytes.of_str(text)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    // the last byte that is not a space
+    let before: u8 = 46
+    while i < t.len() {
+        let long: u64 = 0
+        if i == 0 || !letter(t[i - 1]) {
+            for w in words {
+                let given = std.bytes.of_str(w)
+                if given.len() <= long || i + given.len() > t.len() || (i + given.len() < t.len() && letter(t[i + given.len()])) { continue }
+                let same = true
+                for k in 0..given.len() { same = same && small(given[k]) == small(t[i + k]) }
+                if !same { continue }
+                out.truncate(i)
+                for b in given { out.push(b) }
+                if among_ends(before) && small(given[0]) == given[0] { out[i] = t[i] }
+                long = given.len()
+            }
+        }
+        if long == 0 {
+            out.push(t[i])
+            long = 1
+        }
+        i += long
+        if t[i - 1] != 32 { before = t[i - 1] }
+    }
+    std.text.from_utf8_slice(out) catch { _ => text.clone() }
+}
+
+/// ".", "!" and "?"
+fn among_ends(b: u8) -> bool { b == 46 || b == 33 || b == 63 }
+
+test "a word is written as it was given" {
+    let words = ["hillclimb", "Claude Code", "Claude", "debug"]
+    assert spelt("We Hillclimb it. Hillclimb, claude code's DEBUG? Debug", words) == "We hillclimb it. Hillclimb, Claude Code's debug? Debug"
+    assert spelt("Debugger é Debug claude codes", words) == "Debugger é debug Claude codes"
+    assert spelt("", words) == ""
+}

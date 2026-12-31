@@ -32,6 +32,8 @@ pub struct Fast {
     to_joint: ears.linear.Linear,
     voice: Decoder,
     pub pieces: Vec<str>,
+    /// Words to expect.
+    vocab: ears.vocab.Vocab,
 }
 
 pub struct Band { pub first: u64, pub w: Vec<f32> }
@@ -490,8 +492,127 @@ pub fn Fast.hear(m: Fast, sound: [f32]) -> Vec<ears.model.Token> needs { ears.ca
     m.written(rows, t)
 }
 
-/// The same, once the encoder made `t` rows of the sound.
+/// For each letter of a word to expect. At twice this, words that only sound alike begin to be taken for them.
+const GAIN: f32 = 1.0
+
+/// Expects these words.
+pub fn Fast.expect(mut m: Fast, words: [str]) {
+    m.vocab = ears.vocab.Vocab.new(words, m.pieces[0..m.voice.blank], m.voice.blank, GAIN)
+}
+
+/// The same, once the encoder made `t` rows of the sound. With words to expect a few texts are kept at a time:
+/// one that began such a word can still turn out to be another.
 pub fn Fast.written(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.tasks.Tasks } {
+    if m.vocab.is_empty() { m.greedy(rows, t) } else { m.beam(rows, t) }
+}
+
+const BEAM: u64 = 4
+/// A text this much less likely than the best one is given up.
+const FAR: f32 = 8.0
+
+/// One way to read the sound.
+struct Text {
+    h: Vec<Vec<f32>>,
+    c: Vec<Vec<f32>>,
+    said: Vec<f32>,
+    logp: f32,
+    toks: Vec<ears.model.Token>,
+    /// The last piece is not in `said` yet.
+    waits: bool,
+    /// Its place in the words to expect.
+    at: u64,
+}
+
+fn Text.with(x: Text, id: u64, frame: u64, logp: f32, at: u64) -> Text {
+    let toks = x.toks.clone()
+    toks.push(ears.model.Token { id: id.to_u32(), frame, logp: 0.0 })
+    Text { h: x.h.clone(), c: x.c.clone(), said: x.said.clone(), logp, toks, waits: true, at }
+}
+
+/// Puts `x` in `list`; of two that say the same the likelier stays.
+fn put(mut list: Vec<Text>, move x: Text) {
+    for i in 0..list.len() {
+        if list[i].toks.len() != x.toks.len() { continue }
+        let same = true
+        for k in 0..x.toks.len() { same = same && list[i].toks[k].id == x.toks[k].id }
+        if same {
+            if x.logp > list[i].logp { list[i] = x }
+            return
+        }
+    }
+    list.push(x)
+}
+
+fn Fast.beam(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.tasks.Tasks } {
+    let rows = m.to_joint.apply(rows, t)
+    let s = m.voice
+    let j = m.to_joint.n()
+    let first = Text { h: Vec.new(), c: Vec.new(), said: Vec.new(), logp: 0.0, toks: Vec.new(), waits: false, at: 0 }
+    for _ in 0..s.ih.len() {
+        first.h.push(Vec.filled<f32>(s.dim, 0.0))
+        first.c.push(Vec.filled<f32>(s.dim, 0.0))
+    }
+    first.said = s.after(s.blank, mut first.h, mut first.c)
+    // the texts that go on at each frame; the last place is the end
+    let later: Vec<Vec<Text>> = []
+    for _ in 0..t + 1 { later.push(Vec.new()) }
+    later[0].push(first)
+    for i in 0..t {
+        let cur = std.mem.take(mut later[i])
+        for turn in 0..MOST + 1 {
+            if cur.len() == 0 { break }
+            cur.sort_by({ a, b => if a.logp > b.logp { .Less } else if a.logp < b.logp { .Greater } else { .Equal } })
+            if cur.len() > BEAM { cur.truncate(BEAM) }
+            let best = cur[0].logp
+            for x in later[i + 1] { best = best.max(x.logp) }
+            while cur.len() > 0 && cur[cur.len() - 1].logp < best - FAR { cur.truncate(cur.len() - 1) }
+            let stay: Vec<Text> = []
+            for x in mut cur {
+                if x.waits {
+                    let last = x.toks[x.toks.len() - 1].id.to_u64()
+                    let h = std.mem.take(mut x.h)
+                    let c = std.mem.take(mut x.c)
+                    x.said = s.after(last, mut h, mut c)
+                    x.h = h
+                    x.c = c
+                    x.waits = false
+                }
+                let z = rows[i * j..(i + 1) * j].to_vec()
+                ears.num.add(mut z, x.said)
+                relu(mut z)
+                let y = s.out.apply_one(z)
+                let long = if s.long > 0 { best_of(y[s.blank + 1..]) } else { 0 }
+                let all = ears.num.log_sum_exp(y[0..s.blank + 1], ears.num.largest(y[0..s.blank + 1]))
+                m.vocab.favour(x.at, mut y[0..s.blank + 1])
+                let quiet = x.logp + y[s.blank] - all
+                // the likeliest pieces, after the likeliest of all has said how far the others may be
+                if turn < MOST {
+                    for _ in 0..BEAM {
+                        let id = best_of(y[0..s.blank])
+                        let logp = x.logp + y[id] - all
+                        if logp < std.num.max(best, quiet) - FAR { break }
+                        let n = x.with(id, i, logp, m.vocab.after(x.at, id))
+                        if long == 0 { put(mut stay, n) } else { put(mut later[std.num.min(i + long, t)], n) }
+                        y[id] = -std.f32.MAX
+                    }
+                }
+                let n = Text { h: x.h.clone(), c: x.c.clone(), said: x.said.clone(), logp: quiet, toks: x.toks.clone(), waits: false, at: x.at }
+                put(mut later[std.num.min(i + std.num.max(long, 1), t)], n)
+            }
+            cur = stay
+        }
+    }
+    let top: u64 = 0
+    for k in 0..later[t].len() {
+        later[t][k].logp -= m.vocab.owed(later[t][k].at)
+        if later[t][k].logp > later[t][top].logp { top = k }
+    }
+    if later[t].len() == 0 { return Vec.new() }
+    later[t][top].toks.clone()
+}
+
+/// The likeliest piece each time.
+fn Fast.greedy(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.tasks.Tasks } {
     let out: Vec<ears.model.Token> = []
     let rows = m.to_joint.apply(rows, t)
     let s = m.voice
@@ -727,5 +848,6 @@ pub fn Fast.load(g: ears.gguf.Gguf, b: [u8]) -> Fast needs { ears.card.Cards, st
             long,
         },
         pieces,
+        vocab: ears.vocab.Vocab.none(),
     }
 }

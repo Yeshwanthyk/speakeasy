@@ -15,6 +15,8 @@ final class BloodTranscriber {
     private let engine: UInt64
     private let session = NSLock()
     private let cancellations = CancelledRuns()
+    /// Words the engine has not been told about yet.
+    private let newWords = OSAllocatedUnfairLock<[String]?>(initialState: nil)
     private let logger = Logger(subsystem: "com.speakeasy.app", category: "asr-engine")
 
     init(model: ASRModelConfiguration, voiceDetector: URL? = nil) throws {
@@ -78,6 +80,10 @@ final class BloodTranscriber {
         cancellations.insert(runID)
     }
 
+    func expect(words: [String]) {
+        newWords.withLock { $0 = words }
+    }
+
     func warmUp(runID: UInt64) throws {
         try exclusively(runID: runID) {
             guard speakeasy_warm(engine) else { throw BloodTranscriberError.transcriptionFailed }
@@ -89,6 +95,16 @@ final class BloodTranscriber {
         session.lock()
         defer { session.unlock() }
         if cancellations.contains(runID) { throw BloodTranscriberError.cancelled }
+        let words = newWords.withLock { words in
+            defer { words = nil }
+            return words
+        }
+        if let words {
+            let lines = Array(words.joined(separator: "\n").utf8)
+            if !speakeasy_expect(engine, lines, lines.count) {
+                logger.error("The engine did not take the dictionary's words")
+            }
+        }
         return try body()
     }
 }

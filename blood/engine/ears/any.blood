@@ -5,12 +5,14 @@ namespace ears.any
 pub struct Model {
     tiny: Vec<ears.session.Models>,
     large: Vec<ears.large.Large>,
+    /// Words to expect.
+    expected: Vec<str>,
 }
 
 /// The model in the file `path`, and the voice detector.
 pub fn open(path: str, vad: [u8]) -> Model needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
-    if is_large(path) { return Model { tiny: Vec.new(), large: [ears.large.open(path, vad)?] } }
-    Model { tiny: [ears.voice.models(path, vad)?], large: Vec.new() }
+    if is_large(path) { return Model { tiny: Vec.new(), large: [ears.large.open(path, vad)?], expected: Vec.new() } }
+    Model { tiny: [ears.voice.models(path, vad)?], large: Vec.new(), expected: Vec.new() }
 }
 
 /// GGUF files and those of whisper.cpp are the larger ones, by their names: nobody packs or renames them.
@@ -24,11 +26,21 @@ pub fn Model.words(mut m: Model, x: [f32], code: str) -> str needs { ears.card.C
     if m.large.len() > 0 {
         if code == "" && m.large[0].must_be_told() { fail ears.tensors.Wrong { why: "this model must be told the language" } }
         m.large[0].language = code.clone()
-        return m.large[0].words(x)?
+        return ears.vocab.spelt(m.large[0].words(x)?, m.expected)
     }
     if code == "" { fail ears.tensors.Wrong { why: "this model must be told the language" } }
     let .Some(l) = ears.voice.language_of(m.tiny[0], code) else { fail ears.tensors.Wrong { why: "no \"$code\" in this file" } }
-    ears.whole.words(m.tiny[0], x, l, 4)
+    ears.vocab.spelt(ears.whole.words(m.tiny[0], x, l, 4), m.expected)
+}
+
+/// Expects these words: a text that spells them is likelier than it sounds, and they are written as they are here.
+pub fn Model.expect(mut m: Model, words: [str], code: str) {
+    m.expected = words.to_vec()
+    if m.large.len() > 0 {
+        m.large[0].expect(words)
+        return
+    }
+    if ears.voice.language_of(m.tiny[0], code) is .Some(l) { m.tiny[0].asr.expect(words, l) }
 }
 
 /// Runs it once on a second of silence, which the voice detector would keep from it.
