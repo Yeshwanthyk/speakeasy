@@ -368,7 +368,7 @@ struct ProductivitySummary: Equatable, Sendable {
     }
 }
 
-/// The user's typing speed for the time-saved estimate, set on the Advanced page.
+/// The user's typing speed for the time-saved estimate, set on the Stats page.
 enum TypingSpeedPreference {
     static let key = "typingWordsPerMinute"
     static let range: ClosedRange<Double> = 20...150

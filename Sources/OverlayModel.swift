@@ -81,25 +81,26 @@ struct OverlayPreferences {
 /// the presenter must apply, so the transitions are testable without AppKit.
 struct OverlayModel: Equatable, Sendable {
     enum Phase: Equatable, Sendable {
-        case hidden, recording, processing, error(String)
+        case hidden, recording, processing, done, error(String)
     }
 
     enum Effect: Equatable, Sendable {
         case noChange
         case present
-        /// Present the error, then send `expireError(token:)` after `duration`.
-        case presentError(token: UInt64, duration: TimeInterval)
+        /// Present the phase, then send `expire(token:)` after `duration`.
+        case presentBriefly(token: UInt64, duration: TimeInterval)
         case dismiss
     }
 
     static let errorDisplayDuration: TimeInterval = 1.6
+    static let doneDisplayDuration: TimeInterval = 0.6
     static let liveTextLimit = 72
     static let fallbackErrorMessage = "Dictation failed"
 
     private(set) var phase: Phase = .hidden
     private(set) var preview = ""
     private(set) var revision = 0
-    private(set) var errorToken: UInt64 = 0
+    private(set) var holdToken: UInt64 = 0
     private(set) var showsLiveText = false
 
     var isVisible: Bool { phase != .hidden }
@@ -108,7 +109,7 @@ struct OverlayModel: Equatable, Sendable {
     /// shape: an error message, or the live transcript tail when opted in.
     var displayedText: String? {
         switch phase {
-        case .hidden:
+        case .hidden, .done:
             return nil
         case .error(let message):
             return message
@@ -123,6 +124,7 @@ struct OverlayModel: Equatable, Sendable {
         case .hidden: return nil
         case .recording: return "Speakeasy is recording"
         case .processing: return "Speakeasy is processing dictation"
+        case .done: return "Speakeasy inserted the text"
         case .error(let message): return "Speakeasy: \(message)"
         }
     }
@@ -150,10 +152,11 @@ struct OverlayModel: Equatable, Sendable {
         return .present
     }
 
-    /// Hides recording or processing. An error stays up until it expires.
+    /// Hides recording or processing. The check and errors stay up until they
+    /// expire.
     mutating func hide() -> Effect {
         switch phase {
-        case .hidden, .error:
+        case .hidden, .done, .error:
             return .noChange
         case .recording, .processing:
             phase = .hidden
@@ -163,15 +166,32 @@ struct OverlayModel: Equatable, Sendable {
 
     mutating func fail(_ message: String) -> Effect {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        errorToken &+= 1
+        holdToken &+= 1
         phase = .error(trimmed.isEmpty ? Self.fallbackErrorMessage : trimmed)
-        return .presentError(token: errorToken, duration: Self.errorDisplayDuration)
+        return .presentBriefly(token: holdToken, duration: Self.errorDisplayDuration)
     }
 
-    mutating func expireError(token: UInt64) -> Effect {
-        guard case .error = phase, token == errorToken else { return .noChange }
-        phase = .hidden
-        return .dismiss
+    /// The transcript was pasted: a check replaces the spinner for a moment.
+    mutating func finish() -> Effect {
+        switch phase {
+        case .hidden, .done, .error:
+            return .noChange
+        case .recording, .processing:
+            holdToken &+= 1
+            phase = .done
+            return .presentBriefly(token: holdToken, duration: Self.doneDisplayDuration)
+        }
+    }
+
+    mutating func expire(token: UInt64) -> Effect {
+        guard token == holdToken else { return .noChange }
+        switch phase {
+        case .done, .error:
+            phase = .hidden
+            return .dismiss
+        case .hidden, .recording, .processing:
+            return .noChange
+        }
     }
 
     /// Adopts a live preview while recording. Returns whether the text changed.

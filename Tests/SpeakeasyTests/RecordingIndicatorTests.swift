@@ -22,13 +22,13 @@ final class RecordingIndicatorTests: XCTestCase {
         XCTAssertEqual(geometry.panelFrame, CGRect(x: 584, y: 908, width: 344, height: 74))
         // Tucked: exactly the 212 x 38 notch, centred on it.
         XCTAssertEqual(geometry.collapsed.capsule, CGRect(x: 66, y: 36, width: 212, height: 38))
-        // Open: one 30 pt wing each side, no taller than the notch.
-        XCTAssertEqual(geometry.compact.capsule, CGRect(x: 36, y: 36, width: 272, height: 38))
+        // Open: one 36 pt wing each side, no taller than the notch.
+        XCTAssertEqual(geometry.compact.capsule, CGRect(x: 30, y: 36, width: 284, height: 38))
         XCTAssertEqual(geometry.expanded.capsule, CGRect(x: 12, y: 12, width: 320, height: 62))
         XCTAssertEqual(geometry.compact.capsule.maxY, geometry.panelFrame.height)
 
         let notch = geometry.collapsed.capsule
-        XCTAssertEqual(geometry.compact.dotCenter, CGPoint(x: 51, y: 55))
+        XCTAssertEqual(geometry.compact.dotCenter, CGPoint(x: 48, y: 55))
         XCTAssertLessThan(geometry.compact.dotCenter.x, notch.minX)
         XCTAssertGreaterThan(geometry.compact.barsFrame.minX, notch.maxX)
         XCTAssertLessThan(geometry.compact.barsFrame.maxX, geometry.compact.capsule.maxX)
@@ -62,7 +62,7 @@ final class RecordingIndicatorTests: XCTestCase {
         XCTAssertEqual(geometry.style, .topPill)
         XCTAssertFalse(geometry.isTopAttached)
         XCTAssertEqual(geometry.panelFrame, CGRect(x: -892, y: 866, width: 344, height: 34))
-        XCTAssertEqual(geometry.compact.capsule, CGRect(x: 145, y: 12, width: 54, height: 19))
+        XCTAssertEqual(geometry.compact.capsule, CGRect(x: 142, y: 12, width: 60, height: 19))
         XCTAssertEqual(geometry.compact.cornerRadius, 9.5)
         // 3 pt clear of the screen's top, inside the 25 pt menu bar.
         XCTAssertEqual(geometry.panelFrame.minY + geometry.compact.capsule.maxY, 897)
@@ -117,6 +117,35 @@ final class RecordingIndicatorTests: XCTestCase {
         XCTAssertTrue(expanded.capsule.contains(expanded.textFrame))
         XCTAssertGreaterThan(expanded.textFrame.minX, expanded.barsFrame.maxX)
         XCTAssertTrue(CGRect(origin: .zero, size: geometry.panelFrame.size).contains(expanded.capsule))
+    }
+
+    func testMessageIsSizedToItsTextWithTheMarkBesideIt() {
+        let notch = notched()
+        let short = notch.message(textWidth: 60)
+        XCTAssertEqual(short.capsule.width, notch.compact.capsule.width, "Never narrower than the wings")
+        XCTAssertEqual(short.capsule.maxY, notch.panelFrame.height)
+        XCTAssertLessThan(short.dotCenter.y, notch.collapsed.capsule.minY)
+        XCTAssertEqual((short.dotCenter.x - 6 + short.textFrame.maxX) / 2, short.capsule.midX)
+
+        let pill = notched(placement: .bottom)
+        let message = pill.message(textWidth: 100)
+        XCTAssertEqual(message.capsule.width, 137)
+        XCTAssertTrue(message.capsule.contains(message.textFrame))
+        XCTAssertGreaterThan(message.textFrame.minX, message.dotCenter.x)
+        for geometry in [notch, pill] {
+            let long = geometry.message(textWidth: 2_000)
+            XCTAssertEqual(long.capsule, geometry.expanded.capsule)
+            XCTAssertTrue(long.capsule.contains(long.textFrame))
+        }
+    }
+
+    func testCheckKeepsTheWingsAndClosesThePill() {
+        let notch = notched()
+        XCTAssertEqual(notch.done, notch.compact)
+        let pill = notched(placement: .bottom)
+        XCTAssertEqual(pill.done.capsule.width, 30)
+        XCTAssertEqual(pill.done.capsule.midX, pill.compact.capsule.midX)
+        XCTAssertEqual(pill.done.dotCenter.x, pill.done.capsule.midX)
     }
 
     func testScreenSelectionPrefersTheFocusedWindowThenThePointer() {
