@@ -38,7 +38,8 @@ struct OnlineSegmenter {
         guard proposed == nil else { return }
         if quietFrames >= Self.silenceFrames,
            let quietStart, quietStart - committedEnd >= Self.minimumSamples {
-            proposed = Cut(start: committedEnd, end: quietStart, overlapsPrevious: false)
+            // The middle of the silence: a word fades out below the threshold.
+            proposed = Cut(start: committedEnd, end: quietStart + Self.silenceFrames / 2 * Self.frameSamples, overlapsPrevious: false)
         } else if scanOffset - committedEnd >= Self.maximumSamples - (committedEnd == 0 ? 0 : FinalTranscription.overlapSamples) {
             proposed = Cut(start: max(0, committedEnd - (committedEnd == 0 ? 0 : FinalTranscription.overlapSamples)),
                            end: committedEnd + Self.maximumSamples - (committedEnd == 0 ? 0 : FinalTranscription.overlapSamples), overlapsPrevious: committedEnd != 0)

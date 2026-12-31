@@ -9,7 +9,7 @@ final class OnlineSegmentCommitTests: XCTestCase {
             let quiet = (1_010..<1_020).contains(frame) || frame >= 1_050
             cutter.feed(offset: frame * 320, rms: quiet ? 0.0001 : 0.04)
         }
-        XCTAssertEqual(cutter.nextCut, .init(start: 0, end: 1_050 * 320, overlapsPrevious: false))
+        XCTAssertEqual(cutter.nextCut, .init(start: 0, end: 1_057 * 320, overlapsPrevious: false))
     }
 
     func testForcedCutAtSixtySecondsAndOverlappingNextWindow() {
