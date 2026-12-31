@@ -1,0 +1,14 @@
+{
+  // Deploy from this folder: npx wrangler deploy
+  "name": "speakeasy-site",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "public" },
+  // The custom domain sets up DNS and the certificate. The route is needed as well: this zone has a
+  // *.yeshyendamuri.dev route to another Worker, and only a more specific route takes priority over it.
+  "routes": [
+    { "pattern": "speakeasy.yeshyendamuri.dev", "custom_domain": true },
+    { "pattern": "speakeasy.yeshyendamuri.dev/*", "zone_name": "yeshyendamuri.dev" }
+  ],
+  "workers_dev": false
+}

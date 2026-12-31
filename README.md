@@ -3,6 +3,7 @@
   <h1>Speakeasy</h1>
   <p><strong>Fast, private dictation for macOS.</strong></p>
   <p>Press fn, speak, and the text is pasted where you were typing.<br>Transcription runs on your Mac.</p>
+  <p><a href="https://speakeasy.yeshyendamuri.dev">speakeasy.yeshyendamuri.dev</a></p>
 </div>
 
 ## What it does
@@ -34,7 +35,7 @@ All transcribe English. The Parakeet models (CC-BY-4.0) run on the GPU; Cohere T
 
 Requires an Apple Silicon Mac running macOS 15 or later. On macOS 12–14, use [0.5.0](https://github.com/Yeshwanthyk/speakeasy/releases/tag/v0.5.0).
 
-1. Download the latest `Speakeasy-*.zip` from [Releases](https://github.com/Yeshwanthyk/speakeasy/releases), unzip it, and move **Speakeasy** to Applications.
+1. [Download the latest version](https://speakeasy.yeshyendamuri.dev/download), unzip it, and move **Speakeasy** to Applications.
 2. Open it. macOS blocks the first launch because the app is not notarized. Go to **System Settings → Privacy & Security** and click **Open Anyway**.
 3. Allow **Microphone** access, and **Accessibility** access so Speakeasy can paste and see your shortcut in every app. Setup walks through both, then has you try a dictation and explains anything that went wrong (too short, a silent microphone, no speech heard).
 

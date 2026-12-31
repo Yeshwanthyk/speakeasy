@@ -1,0 +1,174 @@
+; rings: paints cut-paper rings spreading from a point into an RGBA image. See intent.md.
+0000: 00 61 73 6d 01 00 00 00                               ; \0asm, version 1
+0008: 01 8d 80 80 80 00                                     ; type section, size 13
+000e: 01 60 09 7f 7f 7d 7d 7d 7d 7d 7f 7d 00                ; T0: (i32, i32, f32, f32, f32, f32, f32, i32, f32) -> ()
+001b: 03 82 80 80 80 00                                     ; function section, size 2
+0021: 01 00                                                 ; F0: T0
+0023: 05 86 80 80 80 00                                     ; memory section, size 6
+0029: 01 01 80 01 80 01                                     ; 128 pages, max 128
+002f: 07 92 80 80 80 00                                     ; export section, size 18
+0035: 02                                                    ; 2 exports
+0036: 06 6d 65 6d 6f 72 79 02 00                            ; "memory"
+003f: 05 70 61 69 6e 74 00 00                               ; "paint"
+0047: 0a 86 84 80 80 00                                     ; code section, size 518
+004d: 01                                                    ; 1 body
+; === Func 0: paint(width: i32, height: i32, x: f32, y: f32, freq: f32, phase: f32, cut: f32, ink: i32, unit: f32) -> (), slot 512 B ===
+004e: 80 84 80 80 00                                        ; body_size = 512
+0053: 02 03 7f 03 7b                                        ; locals: i32 p(9), col(10), row(11), v128 dx(12), dy(13), t(14)
+0058: 20 00                                                 ; local.get 0
+005a: 41 fc 07                                              ; i32.const 1020
+005d: 71                                                    ; i32.and
+005e: 21 00                                                 ; local.set 0
+0060: 20 01                                                 ; local.get 1
+0062: 41 ff 0f                                              ; i32.const 2047
+0065: 71                                                    ; i32.and
+0066: 21 01                                                 ; local.set 1
+0068: 03 40                                                 ; loop over rows
+006a: 20 0b                                                 ; local.get 11
+006c: b3                                                    ; f32.convert_i32_u
+006d: 20 08                                                 ; local.get 8
+006f: 94                                                    ; f32.mul
+0070: 20 03                                                 ; local.get 3
+0072: 93                                                    ; f32.sub
+0073: fd 13                                                 ; f32x4.splat
+0075: 21 0d                                                 ; local.set 13
+0077: fd 0c 00 00 00 00 00 00 80 3f 00 00 00 40 00 00 40 40 ; v128.const 0.0 1.0 2.0 3.0
+0089: 20 08                                                 ; local.get 8
+008b: fd 13                                                 ; f32x4.splat
+008d: fd e6 01                                              ; f32x4.mul
+0090: 20 02                                                 ; local.get 2
+0092: fd 13                                                 ; f32x4.splat
+0094: fd e5 01                                              ; f32x4.sub
+0097: 21 0c                                                 ; local.set 12
+0099: 41 00                                                 ; i32.const 0
+009b: 21 0a                                                 ; local.set 10
+009d: 03 40                                                 ; loop over four pixels at a time
+009f: 20 09                                                 ; local.get 9 (store address)
+00a1: 41 f0 ff ff 03                                        ; i32.const 8388592
+00a6: 71                                                    ; i32.and
+00a7: 20 0c                                                 ; local.get 12
+00a9: 20 0c                                                 ; local.get 12
+00ab: fd e6 01                                              ; f32x4.mul
+00ae: 20 0d                                                 ; local.get 13
+00b0: 20 0d                                                 ; local.get 13
+00b2: fd e6 01                                              ; f32x4.mul
+00b5: fd e4 01                                              ; f32x4.add
+00b8: fd e3 01                                              ; f32x4.sqrt
+00bb: 20 0c                                                 ; local.get 12
+00bd: 43 00 00 00 3c                                        ; f32.const 0.0078125
+00c2: fd 13                                                 ; f32x4.splat
+00c4: fd e6 01                                              ; f32x4.mul
+00c7: 20 0d                                                 ; local.get 13
+00c9: 43 00 00 80 3b                                        ; f32.const 0.00390625
+00ce: fd 13                                                 ; f32x4.splat
+00d0: fd e6 01                                              ; f32x4.mul
+00d3: fd e4 01                                              ; f32x4.add
+00d6: 22 0e                                                 ; local.tee 14
+00d8: 20 0e                                                 ; local.get 14
+00da: fd 68                                                 ; f32x4.floor
+00dc: fd e5 01                                              ; f32x4.sub
+00df: 43 00 00 00 3f                                        ; f32.const 0.5
+00e4: fd 13                                                 ; f32x4.splat
+00e6: fd e5 01                                              ; f32x4.sub
+00e9: fd e0 01                                              ; f32x4.abs
+00ec: 43 00 00 80 42                                        ; f32.const 64.0
+00f1: fd 13                                                 ; f32x4.splat
+00f3: fd e6 01                                              ; f32x4.mul
+00f6: fd e4 01                                              ; f32x4.add
+00f9: 20 0d                                                 ; local.get 13
+00fb: 43 00 00 20 3c                                        ; f32.const 0.009765625
+0100: fd 13                                                 ; f32x4.splat
+0102: fd e6 01                                              ; f32x4.mul
+0105: 20 0c                                                 ; local.get 12
+0107: 43 00 00 40 3b                                        ; f32.const 0.0029296875
+010c: fd 13                                                 ; f32x4.splat
+010e: fd e6 01                                              ; f32x4.mul
+0111: fd e5 01                                              ; f32x4.sub
+0114: 22 0e                                                 ; local.tee 14
+0116: 20 0e                                                 ; local.get 14
+0118: fd 68                                                 ; f32x4.floor
+011a: fd e5 01                                              ; f32x4.sub
+011d: 43 00 00 00 3f                                        ; f32.const 0.5
+0122: fd 13                                                 ; f32x4.splat
+0124: fd e5 01                                              ; f32x4.sub
+0127: fd e0 01                                              ; f32x4.abs
+012a: 43 00 00 20 42                                        ; f32.const 40.0
+012f: fd 13                                                 ; f32x4.splat
+0131: fd e6 01                                              ; f32x4.mul
+0134: fd e4 01                                              ; f32x4.add
+0137: 20 04                                                 ; local.get 4
+0139: fd 13                                                 ; f32x4.splat
+013b: fd e6 01                                              ; f32x4.mul
+013e: 20 05                                                 ; local.get 5
+0140: fd 13                                                 ; f32x4.splat
+0142: fd e5 01                                              ; f32x4.sub
+0145: 22 0e                                                 ; local.tee 14
+0147: 20 0e                                                 ; local.get 14
+0149: fd 68                                                 ; f32x4.floor
+014b: fd e5 01                                              ; f32x4.sub
+014e: 43 00 00 00 3f                                        ; f32.const 0.5
+0153: fd 13                                                 ; f32x4.splat
+0155: fd e5 01                                              ; f32x4.sub
+0158: fd e0 01                                              ; f32x4.abs
+015b: 20 06                                                 ; local.get 6
+015d: fd 13                                                 ; f32x4.splat
+015f: fd e5 01                                              ; f32x4.sub
+0162: 20 04                                                 ; local.get 4
+0164: 20 08                                                 ; local.get 8
+0166: 94                                                    ; f32.mul
+0167: fd 13                                                 ; f32x4.splat
+0169: fd e7 01                                              ; f32x4.div
+016c: 43 00 00 00 3f                                        ; f32.const 0.5
+0171: fd 13                                                 ; f32x4.splat
+0173: fd e4 01                                              ; f32x4.add
+0176: 43 00 00 80 3f                                        ; f32.const 1.0
+017b: fd 13                                                 ; f32x4.splat
+017d: fd e8 01                                              ; f32x4.min
+0180: 43 00 00 7f 43                                        ; f32.const 255.0
+0185: fd 13                                                 ; f32x4.splat
+0187: fd e6 01                                              ; f32x4.mul
+018a: fd f9 01                                              ; i32x4.trunc_sat_f32x4_u
+018d: 41 18                                                 ; i32.const 24
+018f: fd ab 01                                              ; i32x4.shl
+0192: 20 07                                                 ; local.get 7
+0194: fd 11                                                 ; i32x4.splat
+0196: fd 50                                                 ; v128.or
+0198: fd 0b 04 00                                           ; v128.store offset=0
+019c: 20 0c                                                 ; local.get 12
+019e: 20 08                                                 ; local.get 8
+01a0: 43 00 00 80 40                                        ; f32.const 4.0
+01a5: 94                                                    ; f32.mul
+01a6: fd 13                                                 ; f32x4.splat
+01a8: fd e4 01                                              ; f32x4.add
+01ab: 21 0c                                                 ; local.set 12
+01ad: 20 09                                                 ; local.get 9
+01af: 41 10                                                 ; i32.const 16
+01b1: 6a                                                    ; i32.add
+01b2: 21 09                                                 ; local.set 9
+01b4: 20 0a                                                 ; local.get 10
+01b6: 41 04                                                 ; i32.const 4
+01b8: 6a                                                    ; i32.add
+01b9: 22 0a                                                 ; local.tee 10
+01bb: 20 00                                                 ; local.get 0
+01bd: 49                                                    ; i32.lt_u
+01be: 0d 00                                                 ; br_if 0
+01c0: 0b                                                    ; end
+01c1: 20 0b                                                 ; local.get 11
+01c3: 41 01                                                 ; i32.const 1
+01c5: 6a                                                    ; i32.add
+01c6: 22 0b                                                 ; local.tee 11
+01c8: 20 01                                                 ; local.get 1
+01ca: 49                                                    ; i32.lt_u
+01cb: 0d 00                                                 ; br_if 0
+01cd: 0b                                                    ; end
+01ce: 0f                                                    ; return
+01cf: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+01df: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+01ef: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+01ff: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+020f: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+021f: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+022f: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+023f: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00       ; slack
+024f: 00 00 00                                              ; slack
+0252: 0b                                                    ; end
