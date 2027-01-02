@@ -1,4 +1,4 @@
-//! Reads a recognizer's file (`.tzf`, TZF1 to TZF7): settings, texts, weights and pieces of words.
+//! Reads a recognizer's file (`.tzf`, TZF1 to TZF8): settings, texts, weights and pieces of words.
 //! Every size is checked against the file, so a damaged one is an error, never a crash.
 namespace ears.tensors
 
@@ -12,6 +12,8 @@ pub struct Tensors {
     pub text: Map<str, str>,
     t: Map<str, Tensor>,
     pub pieces: Vec<str>,
+    /// The model that writes marks and capitals (TZF8), empty without one.
+    pub marks: Vec<u8>,
 }
 
 /// Where a weight's numbers are in the file.
@@ -89,8 +91,8 @@ pub fn Tensors.parse(move file: Vec<u8>) -> Tensors fails { Wrong } {
     let r = Reader { at: 0 }
     let at = r.take(file, 4)?
     let version = file[at + 3]
-    if !(file[at] == 'T' && file[at + 1] == 'Z' && file[at + 2] == 'F' && version >= '1' && version <= '7') {
-        fail Wrong { why: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)" }
+    if !(file[at] == 'T' && file[at + 1] == 'Z' && file[at + 2] == 'F' && version >= '1' && version <= '8') {
+        fail Wrong { why: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7/TZF8)" }
     }
     let cfg = Map.new<str, i32>()
     for _ in 0..r.word(file)? {
@@ -111,7 +113,14 @@ pub fn Tensors.parse(move file: Vec<u8>) -> Tensors fails { Wrong } {
     }
     let pieces = Vec.new<str>()
     for _ in 0..r.word(file)? { pieces.push(r.text(file)?) }
-    Tensors { file, cfg, text, t, pieces }
+    let marks = Vec.new<u8>()
+    if version >= '8' {
+        let n = r.word(file)?
+        let from = r.take(file, n)?
+        marks = file[from..from + n].to_vec()
+        if r.at != file.len() { fail Wrong { why: "model file: bytes after its end (corrupted?)" } }
+    }
+    Tensors { file, cfg, text, t, pieces, marks }
 }
 
 fn read_tensor(b: [u8], mut r: Reader, mixed: bool) -> Tensor fails { Wrong } {

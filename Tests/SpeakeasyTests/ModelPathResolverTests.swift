@@ -113,7 +113,7 @@ final class ModelPathResolverTests: XCTestCase {
                 appSupport: URL(fileURLWithPath: "/support"),
                 environment: [:]
             ).path,
-            "/support/com.speakeasy.app/models/en-ru-uk.tzf.gz"
+            "/support/com.speakeasy.app/models/en.tzf.gz"
         )
     }
 

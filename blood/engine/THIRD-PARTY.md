@@ -6,7 +6,8 @@ blood-stt is under the Apache License 2.0 (`LICENSE`, `NOTICE`).
 
 This is a trimmed copy of blood-stt at commit `5c70afa`. Speakeasy added the C interface (`capi.blood`), warming and freeing a
 model (`ears/any.blood`, `ears/large.blood`), and ARM dot-product instructions, and fixed the end mark being cut out of
-words (`ears/text.blood`).
+words (`ears/text.blood`). It also added TinyASR's second model, which writes commas, full stops and capitals
+(`ears/marks.blood`), from tinyasr at commit `17d480f`.
 
 ## tinyasr
 
@@ -26,10 +27,11 @@ below was changed from the original: it is in another language.
 | `ears/zap.blood` | `zapformer.rs` |
 | `ears/session.blood`, `ears/text.blood`, `ears/langs.blood` | the live session and its text |
 | `ears/lid.blood` | the language detector |
+| `ears/marks.blood` | `tpnc.rs`, commas, full stops and capitals written by a second model |
 
 `ears/voice.blood`, `ears/main.blood`, `bench/`, `examples/` and `tests/` come from the first version of this program, written in Rust.
 
-What was left out: the pass over whole files, the capitals and commas put back by a second model, the C, Android and
+What was left out: the pass over whole files, the quotes of the second model, the C, Android and
 web interfaces, the language detector's exact mode, and choosing the code by the processor when the program starts.
 
 ## The engines for Parakeet, Whisper, Canary and Cohere Transcribe

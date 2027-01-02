@@ -115,8 +115,9 @@ pub fn words(m: ears.session.Models, x: [f32], lang: u64, beam: u64) -> str need
     let holes = skipped(first, speech)
     let found = std.tasks.par_map_dynamic(holes, 1) { h => piece(m, x, speech, h.1, h.2, h.2, 0, lang, beam) }
     let all = filled(first, holes, found)
+    if m.asr.marks.len() > 0 { all = m.asr.marks[0].write(all) }
     if all.len() == 0 { return "" }
-    all[0].w = ears.text.cap(all[0].w)
+    all[0].w = ears.marks.first_upper(all[0].w)
     let n = all.len() - 1
     if !ears.text.is_end(all[n].w, l) { all[n].w = "${ears.text.trim_trail(all[n].w, l)}${l.full_stop}" }
     let out = ""

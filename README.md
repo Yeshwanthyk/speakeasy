@@ -27,7 +27,7 @@ Speakeasy downloads the default model on first launch and checks its SHA-256 bef
 | **Default** | [Parakeet TDT+CTC 110M](https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf) | 135 MB |
 | Optional | [Parakeet Unified EN 0.6B](https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf) | 731 MB |
 | Optional | [Cohere Transcribe 2 Nano](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) | 335 MB |
-| Optional | [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) | 33 MB |
+| Optional | [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) | 35 MB |
 
 All transcribe English. The Parakeet models (CC-BY-4.0) and Cohere Transcribe 2 (Apache-2.0) run on the GPU; TinyASR (Apache-2.0) runs on the CPU. Switch models in Settings.
 

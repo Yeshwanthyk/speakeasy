@@ -138,17 +138,16 @@ pub fn spelt(text: str, words: [str]) -> str {
     let before: u8 = 46
     while i < t.len() {
         let long: u64 = 0
+        let i0 = out.len()
         if i == 0 || !letter(t[i - 1]) {
             for w in words {
                 let given = std.bytes.of_str(w)
-                if given.len() <= long || i + given.len() > t.len() || (i + given.len() < t.len() && letter(t[i + given.len()])) { continue }
-                let same = true
-                for k in 0..given.len() { same = same && small(given[k]) == small(t[i + k]) }
-                if !same { continue }
-                out.truncate(i)
+                let n = fits(t, i, given)
+                if n <= long { continue }
+                out.truncate(i0)
                 for b in given { out.push(b) }
-                if among_ends(before) && small(given[0]) == given[0] { out[i] = t[i] }
-                long = given.len()
+                if among_ends(before) && small(given[0]) == given[0] { out[i0] = t[i] }
+                long = n
             }
         }
         if long == 0 {
@@ -161,6 +160,19 @@ pub fn spelt(text: str, words: [str]) -> str {
     std.text.from_utf8_slice(out) catch { _ => text.clone() }
 }
 
+/// How many bytes of `t`, from `i` on, are the whole word `given`; it may be written in two ("work
+/// tree"). 0: they are something else.
+fn fits(t: [u8], i: u64, given: [u8]) -> u64 {
+    let at = i
+    let cut = false
+    for k in 0..given.len() {
+        if !cut && k > 0 && at < t.len() && t[at] == 32 && given[k] != 32 { cut = true; at += 1 }
+        if at == t.len() || small(given[k]) != small(t[at]) { return 0 }
+        at += 1
+    }
+    if at < t.len() && letter(t[at]) { 0 } else { at - i }
+}
+
 /// ".", "!" and "?"
 fn among_ends(b: u8) -> bool { b == 46 || b == 33 || b == 63 }
 
@@ -169,4 +181,5 @@ test "a word is written as it was given" {
     assert spelt("We Hillclimb it. Hillclimb, claude code's DEBUG? Debug", words) == "We hillclimb it. Hillclimb, Claude Code's debug? Debug"
     assert spelt("Debugger é Debug claude codes", words) == "Debugger é debug Claude codes"
     assert spelt("", words) == ""
+    assert spelt("Hill climb it, hill climbing. De bug", words) == "Hillclimb it, hill climbing. Debug"
 }

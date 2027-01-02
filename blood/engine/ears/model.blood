@@ -80,6 +80,8 @@ pub struct Model {
     pub vad_off: f32,
     /// Words to expect, for each language.
     vocab: Vec<ears.vocab.Vocab>,
+    /// What writes marks and capitals, for a recognizer that does not; none for the others.
+    pub marks: Vec<ears.marks.Marks>,
 }
 
 /// Most tokens on one frame.
@@ -832,6 +834,7 @@ pub fn Model.load(move file: Vec<u8>) -> Model needs { std.tasks.Tasks } fails {
         vad_on,
         vad_off,
         vocab,
+        marks: if w.marks.len() > 0 { [ears.marks.Marks.load(w.marks)?] } else { Vec.new() },
     }
 }
 
