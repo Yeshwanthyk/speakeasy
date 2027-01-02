@@ -583,6 +583,9 @@ fn Fast.beam(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.
                 let y = s.out.apply_one(z)
                 let long = if s.long > 0 { best_of(y[s.blank + 1..]) } else { 0 }
                 let all = ears.num.log_sum_exp(y[0..s.blank + 1], ears.num.largest(y[0..s.blank + 1]))
+                // Silence where a piece is likelier costs a text once, and then nothing for the whole passage it left out:
+                // over many pieces that looks likelier than what was said. Only the wait for an expected word may do it.
+                let speaks = turn < MOST && x.at == 0 && ears.num.largest(y[0..s.blank]) > y[s.blank]
                 m.vocab.favour(x.at, mut y[0..s.blank + 1])
                 let quiet = x.logp + y[s.blank] - all
                 // the likeliest pieces, after the likeliest of all has said how far the others may be
@@ -596,6 +599,7 @@ fn Fast.beam(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.
                         y[id] = -std.f32.MAX
                     }
                 }
+                if speaks { continue }
                 let n = Text { h: x.h.clone(), c: x.c.clone(), said: x.said.clone(), logp: quiet, toks: x.toks.clone(), waits: false, at: x.at }
                 put(mut later[std.num.min(i + std.num.max(long, 1), t)], n)
             }
