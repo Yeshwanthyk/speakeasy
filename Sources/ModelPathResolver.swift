@@ -162,10 +162,10 @@ enum ASRModelKind: CaseIterable, Equatable, Sendable {
         case .tinyASR:
             return ASRModelArtifact(
                 repository: "TelegramMessenger/TinyASR",
-                revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
-                filename: "models/en-ru-uk.tzf.gz",
-                expectedByteCount: 33_400_935,
-                sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+                revision: "92e3cd22052e233b2eec70f91f5fafb6ceda338b",
+                filename: "models/en.tzf.gz",
+                expectedByteCount: 35_370_459,
+                sha256: "90099a89382206519d84202a902d818cac6779187932e2b1f4571c48ba314574",
                 license: "Apache-2.0"
             )
         }

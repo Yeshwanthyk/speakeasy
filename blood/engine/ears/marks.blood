@@ -1,0 +1,427 @@
+//! Commas, full stops and capitals for a recognizer that writes bare words (TZF8): a small model
+//! that reads the whole text at once, both ways. Its sizes are fixed; a file with others is refused.
+namespace ears.marks
+
+const D: u64 = 256
+const HEADS: u64 = 4
+const E: u64 = 64
+const WIDE: u64 = 672
+const LAYERS: u64 = 8
+const PIECES: u64 = 10240
+/// Width of a piece's vector before it is brought to D.
+const NARROW: u64 = 128
+const MARKS: u64 = 7
+const QUOTES: u64 = 5
+/// How many letters of a piece get a case of their own; those after them take the last one's.
+const LETTERS: u64 = 16
+/// One scale for so many weights.
+const GROUP: u64 = 64
+/// Pieces read at once.
+const MOST: u64 = 384
+/// Case that changes inside a word ("iPhone") is kept only if it is this much likelier than a plain one.
+const MIXED: f32 = 0.65
+
+const WRITTEN: [str; 7] = ["", ",", ".", "?", "!", ":", " —"]
+
+struct Layer {
+    norm1: Vec<f32>,
+    qkv: ears.linear.Linear,
+    q: Vec<f32>,
+    k: Vec<f32>,
+    out: ears.linear.Linear,
+    norm2: Vec<f32>,
+    up: ears.linear.Linear,
+    /// What the piece before, the piece itself and the one after add, and a shift.
+    before: Vec<f32>,
+    here: Vec<f32>,
+    after: Vec<f32>,
+    shift: Vec<f32>,
+    down: ears.linear.Linear,
+}
+
+pub struct Marks {
+    embed: Vec<f32>,
+    widen: ears.linear.Linear,
+    /// Added to the last piece: the speaker has finished.
+    finished: Vec<f32>,
+    layers: Vec<Layer>,
+    norm: Vec<f32>,
+    /// A first guess of the marks and quotes, which each piece then sees around it.
+    guess: ears.linear.Linear,
+    guess_quotes: ears.linear.Linear,
+    again1: ears.linear.Linear,
+    again2: ears.linear.Linear,
+    again_norm: Vec<f32>,
+    marks: ears.linear.Linear,
+    letters: ears.linear.Linear,
+    /// Each piece of a word: which one, and how likely.
+    pieces: Map<str, (u64, f32)>,
+    longest: u64,
+    unknown: u64,
+    unlikely: f32,
+}
+
+fn floats(b: [u8], mut r: ears.tensors.Reader, n: u64) -> Vec<f32> fails { ears.tensors.Wrong } {
+    let at = r.take(b, n * 2)?
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n { out.push(ears.tensors.half(b[at + i * 2].to_u32() | (b[at + i * 2 + 1].to_u32() << 8))) }
+    out
+}
+
+fn plain(b: [u8], mut r: ears.tensors.Reader, n: u64, k: u64, bias: bool) -> ears.linear.Linear fails { ears.tensors.Wrong } {
+    let w = ears.linear.Packed.from_rows(floats(b, mut r, n * k)?, n, k)
+    ears.linear.Linear { w: .F32(w), b: if bias { floats(b, mut r, n)? } else { Vec.new() } }
+}
+
+/// Weight `i`, of those that start at `at`: half a byte, the low one first.
+fn code(b: [u8], at: u64, i: u64) -> i32 { ((b[at + i / 2] >> (if i % 2 == 0 { 0u8 } else { 4u8 })) & 15).to_i32() - 8 }
+
+/// Small weights as floats.
+fn unpacked(b: [u8], mut r: ears.tensors.Reader, n: u64) -> Vec<f32> fails { ears.tensors.Wrong } {
+    let at = r.take(b, n / 2)?
+    let scale = floats(b, mut r, n / GROUP)?
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n { out.push(code(b, at, i).to_f32() * scale[i / GROUP]) }
+    out
+}
+
+/// Small weights, whose groups of `group` inputs each have one scale.
+fn small(b: [u8], mut r: ears.tensors.Reader, n: u64, k: u64, group: u64) -> ears.linear.Linear fails { ears.tensors.Wrong } {
+    let at = r.take(b, n * k / 2)?
+    let scale = floats(b, mut r, n * k / GROUP)?
+    let w = ears.linear.Quant.new(n, k, group, true, { j, p => code(b, at, j * k + p) }, { j, g => scale[(j * k + g * group) / GROUP] })
+    ears.linear.Linear { w: .Int(w), b: Vec.new() }
+}
+
+fn Layer.load(b: [u8], mut r: ears.tensors.Reader) -> Layer fails { ears.tensors.Wrong } {
+    Layer {
+        norm1: floats(b, mut r, D)?,
+        qkv: small(b, mut r, 3 * D, D, 64)?,
+        q: floats(b, mut r, E)?,
+        k: floats(b, mut r, E)?,
+        out: small(b, mut r, D, D, 64)?,
+        norm2: floats(b, mut r, D)?,
+        up: small(b, mut r, 2 * WIDE, D, 64)?,
+        before: floats(b, mut r, WIDE)?,
+        here: floats(b, mut r, WIDE)?,
+        after: floats(b, mut r, WIDE)?,
+        shift: floats(b, mut r, WIDE)?,
+        down: small(b, mut r, D, WIDE, 32)?,
+    }
+}
+
+pub fn Marks.load(b: [u8]) -> Marks fails { ears.tensors.Wrong } {
+    let r = ears.tensors.Reader { at: 0 }
+    let at = r.take(b, 8)?
+    if !(b[at] == 'T' && b[at + 1] == 'P' && b[at + 2] == 'N' && b[at + 3] == 'C' && b[at + 4] == '1') { fail ears.tensors.shape() }
+    // what it says of itself: the sizes above, checked by where the weights end
+    let n = r.word(b)?
+    let _ = r.take(b, n)?
+    let embed = unpacked(b, mut r, PIECES * NARROW)?
+    let widen = small(b, mut r, D, NARROW, 64)?
+    // of the four things it can know of a word's sound, only the last is told: that it is the last word
+    let finished = last_of(floats(b, mut r, D * 4)?)
+    let inner = last_of(floats(b, mut r, 32 * 4)?)
+    ears.num.silu(mut inner)
+    let wide = ears.linear.Packed.from_rows(unpacked(b, mut r, D * 32)?, D, 32)
+    ears.num.add(mut finished, wide.times(inner, 1, []))
+    let layers: Vec<Layer> = []
+    for _ in 0..LAYERS { layers.push(Layer.load(b, mut r)?) }
+    let norm = floats(b, mut r, D)?
+    let guess = plain(b, mut r, MARKS, D, true)?
+    let guess_quotes = plain(b, mut r, QUOTES, D, true)?
+    let seen = D + 3 * (MARKS + QUOTES)
+    let w = ears.linear.Packed.from_rows(unpacked(b, mut r, D * seen)?, D, seen)
+    let again1 = ears.linear.Linear { w: .F32(w), b: floats(b, mut r, D)? }
+    let again2 = small(b, mut r, D, D, 64)?
+    let again_norm = floats(b, mut r, D)?
+    let marks = plain(b, mut r, MARKS, D, true)?
+    let letters = plain(b, mut r, LETTERS, D, true)?
+    let _ = plain(b, mut r, QUOTES, D, true)?
+    // the pieces
+    let v = r.take(b, 4)?
+    if !(b[v] == 'T' && b[v + 1] == 'V' && b[v + 2] == 'O' && b[v + 3] == 'C') || r.word(b)? != PIECES { fail ears.tensors.shape() }
+    let unknown = r.word(b)?
+    let _ = r.word(b)?
+    if unknown >= PIECES { fail ears.tensors.shape() }
+    let pieces = Map.new<str, (u64, f32)>()
+    let longest: u64 = 1
+    let least: f32 = 0.0
+    for i in 0..PIECES {
+        let kind = r.byte(b)?
+        let size = r.byte(b)? + r.byte(b)? * 256
+        let from = r.take(b, size)?
+        let p = std.text.from_utf8_slice(b[from..from + size]) catch { _ => fail ears.tensors.shape() }
+        let s = ears.tensors.f32_at(b, r.take(b, 4)?)
+        // 1: a piece like the others; 4: one that always counts
+        if kind != 1 && kind != 4 || size == 0 || pieces.lookup_str(p) is .Some(_) { continue }
+        if kind == 1 && s < least { least = s }
+        longest = std.num.max(longest, ears.text.scalars(p).len())
+        pieces.insert(p, (i, if kind == 4 { 0.0 } else { s }))
+    }
+    if r.at != b.len() { fail ears.tensors.shape() }
+    Marks { embed, widen, finished, layers, norm, guess, guess_quotes, again1, again2, again_norm, marks, letters, pieces, longest, unknown, unlikely: least - 10.0 }
+}
+
+/// The last of every four.
+fn last_of(x: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..x.len() / 4 { out.push(x[i * 4 + 3]) }
+    out
+}
+
+/// The likeliest pieces of a word, and how many of its letters each holds.
+fn Marks.split(m: Marks, word: str) -> Vec<(u64, u64)> {
+    let text = "▁${std.text.lower(word)}"
+    let at: Vec<u64> = [0]
+    for c: u32 in text.chars() { at.push(at[at.len() - 1] + std.text.from_scalar(c).len()) }
+    let n = at.len() - 1
+    // the best way to each letter: how likely, from where, by which piece
+    let best = Vec.filled<f32>(n + 1, -1e30)
+    let from = Vec.filled<u64>(n + 1, 0)
+    let by = Vec.filled<u64>(n + 1, m.unknown)
+    best[0] = 0.0
+    for i in 0..n {
+        for j in i + 1..std.num.min(i + m.longest, n) + 1 {
+            let (id, s) = m.pieces.lookup_str(text[at[i]..at[j]]) ?? (m.unknown, if j == i + 1 { m.unlikely } else { -1e30 })
+            if best[i] + s > best[j] { best[j] = best[i] + s; from[j] = i; by[j] = id }
+        }
+    }
+    let back: Vec<(u64, u64)> = []
+    let i = n
+    while i > 0 {
+        let letters = i - from[i] - (if from[i] == 0 { 1 } else { 0 })
+        let k = back.len()
+        // unknown letters in a row are one piece
+        if k > 0 && by[i] == m.unknown && back[k - 1].0 == m.unknown { back[k - 1] = (m.unknown, back[k - 1].1 + letters) } else { back.push((by[i], letters)) }
+        i = from[i]
+    }
+    back.reverse()
+    back
+}
+
+/// Rows of the size of `w`, each brought to length 1 and then weighed.
+fn normal(mut x: [f32], w: [f32]) {
+    let d = w.len()
+    for i in 0..x.len() / d { one_normal(mut x[i * d..(i + 1) * d], w) }
+}
+
+fn one_normal(mut row: [f32], w: [f32]) {
+    ears.num.scale(mut row, 1.0 / (ears.num.dot(row, row) / w.len().to_f32() + 0.000001).sqrt())
+    ears.num.times(mut row, w)
+}
+
+/// Columns `from` to `from + E` of rows of 3 D, weighed and turned by their place.
+fn turned(y: [f32], from: u64, w: [f32], by: [f32]) -> Vec<f32> {
+    let t = y.len() / (3 * D)
+    let out = Vec.with_capacity<f32>(t * E)
+    for i in 0..t { ears.num.append(mut out, y[i * 3 * D + from..i * 3 * D + from + E]) }
+    normal(mut out, w)
+    for i in 0..t {
+        for j in 0..E / 2 {
+            let (a, b) = (out[i * E + 2 * j], out[i * E + 2 * j + 1])
+            let (c, s) = (by[i * E + j], by[i * E + E / 2 + j])
+            out[i * E + 2 * j] = a * c - b * s
+            out[i * E + 2 * j + 1] = a * s + b * c
+        }
+    }
+    out
+}
+
+fn Layer.add_to(l: Layer, mut x: [f32], t: u64, by: [f32]) needs { std.tasks.Tasks } {
+    let y = x.to_vec()
+    normal(mut y, l.norm1)
+    let a = l.qkv.apply(y, t)
+    let seen = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { h => {
+        let q = turned(a, h * E, l.q, by)
+        let keys = ears.linear.Packed.from_rows(turned(a, D + h * E, l.k, by), t, E)
+        ears.num.scale(mut q, 1.0 / E.to_f32().sqrt())
+        let w = keys.times(q, t, [])
+        for i in 0..t { ears.num.softmax(mut w[i * t..(i + 1) * t]) }
+        ears.linear.Packed.from_cols_at(a, 3 * D, 2 * D + h * E, t, E).times(w, t, [])
+    } }
+    let all = Vec.with_capacity<f32>(t * D)
+    for i in 0..t { for h in 0..HEADS { ears.num.append(mut all, seen[h][i * E..(i + 1) * E]) } }
+    ears.num.add(mut x, l.out.apply(all, t))
+
+    y = x.to_vec()
+    normal(mut y, l.norm2)
+    let u = l.up.apply(y, t)
+    let mid = Vec.with_capacity<f32>(t * WIDE)
+    for i in 0..t {
+        let at = i * 2 * WIDE
+        let g = u[at..at + WIDE].to_vec()
+        ears.num.silu(mut g)
+        let cur = u[at + WIDE..at + 2 * WIDE]
+        let v = cur.to_vec()
+        ears.num.times(mut v, l.here)
+        ears.num.add(mut v, cur)
+        ears.num.add(mut v, l.shift)
+        if i > 0 { ears.num.add(mut v, weighed(u[at - WIDE..at], l.before)) }
+        if i + 1 < t { ears.num.add(mut v, weighed(u[at + 3 * WIDE..at + 4 * WIDE], l.after)) }
+        ears.num.times(mut v, g)
+        ears.num.append(mut mid, v)
+    }
+    ears.num.add(mut x, l.down.apply(mid, t))
+}
+
+fn weighed(x: [f32], w: [f32]) -> Vec<f32> {
+    let y = x.to_vec()
+    ears.num.times(mut y, w)
+    y
+}
+
+/// For each piece: how likely each mark is after it, and an upper case for each of its letters.
+fn Marks.read(m: Marks, ids: [u64], last: bool) -> (Vec<f32>, Vec<f32>) needs { std.tasks.Tasks } {
+    let t = ids.len()
+    let e = Vec.with_capacity<f32>(t * NARROW)
+    for i in ids { ears.num.append(mut e, m.embed[i * NARROW..(i + 1) * NARROW]) }
+    let x = m.widen.apply(e, t)
+    if last { ears.num.add(mut x[(t - 1) * D..t * D], m.finished) }
+    let by = ears.fast.turns(0, t, E)
+    for l in m.layers { l.add_to(mut x, t, by) }
+    normal(mut x, m.norm)
+    let (p, q) = (m.guess.here(x, t), m.guess_quotes.here(x, t))
+    for i in 0..t {
+        ears.num.softmax(mut p[i * MARKS..(i + 1) * MARKS])
+        ears.num.softmax(mut q[i * QUOTES..(i + 1) * QUOTES])
+    }
+    let nothing = Vec.filled<f32>(MARKS + QUOTES, 0.0)
+    let wide = Vec.with_capacity<f32>(t * m.again1.k())
+    for i in 0..t {
+        ears.num.append(mut wide, x[i * D..(i + 1) * D])
+        // itself, the one before, the one after
+        for o in [1u64, 0, 2] {
+            let k = i + o
+            if k == 0 || k > t { ears.num.append(mut wide, nothing); continue }
+            ears.num.append(mut wide, p[(k - 1) * MARKS..k * MARKS])
+            ears.num.append(mut wide, q[(k - 1) * QUOTES..k * QUOTES])
+        }
+    }
+    let y = m.again1.apply(wide, t)
+    ears.num.silu(mut y)
+    ears.num.add(mut x, m.again2.apply(y, t))
+    normal(mut x, m.again_norm)
+    (m.marks.here(x, t), m.letters.here(x, t))
+}
+
+fn asks(c: u32) -> bool { c == 63 || c == 33 }
+
+/// A word without "?" and "!" around it, and those it ended with: the recognizer hears them.
+fn bare(w: str) -> (str, str) {
+    let s = ears.text.scalars(w)
+    let (a, b): (u64, u64) = (0, s.len())
+    while b > 0 && asks(s[b - 1]) { b -= 1 }
+    while a < b && asks(s[a]) { a += 1 }
+    let (q, e) = (false, false)
+    for c in s[b..] { if c == 63 { q = true } else { e = true } }
+    let core = ""
+    for c in s[a..b] { core.push(std.text.from_scalar(c)) }
+    (core, "${if q { "?" } else { "" }}${if e { "!" } else { "" }}")
+}
+
+/// `words` with their marks and capitals. Quotes, which the model knows too, are left out.
+pub fn Marks.write(m: Marks, words: [ears.text.Word]) -> Vec<ears.text.Word> needs { std.tasks.Tasks } {
+    let out: Vec<ears.text.Word> = []
+    let heard: Vec<str> = []
+    for w in words {
+        let (core, mark) = bare(w.w)
+        if core.len() > 0 {
+            let x = w.clone()
+            x.w = core
+            out.push(x)
+            heard.push(mark)
+        } else if heard.len() > 0 && heard[heard.len() - 1] == "" { heard[heard.len() - 1] = mark }
+    }
+    let cut = std.tasks.par_map(out) { w => m.split(w.w) }
+    let a: u64 = 0
+    while a < out.len() {
+        // as many whole words as fit
+        let ids: Vec<u64> = []
+        let b = a
+        while b < out.len() && (b == a || ids.len() + cut[b].len() <= MOST) {
+            for p in cut[b] { ids.push(p.0) }
+            b += 1
+        }
+        let (marks, letters) = m.read(ids, b == out.len())
+        let at: u64 = 0
+        for i in a..b {
+            let up: Vec<f32> = []
+            for p in cut[i] {
+                for k in 0..p.1 { up.push(letters[at * LETTERS + std.num.min(k, LETTERS - 1)]) }
+                at += 1
+            }
+            let w = cased(out[i].w, up)
+            if i > 0 && heard[i - 1] != "" { w = first_upper(w) }
+            let mark = heard[i].clone()
+            if mark == "" {
+                let row = marks[(at - 1) * MARKS..at * MARKS]
+                let top = ears.num.largest(row)
+                let id: u64 = 0
+                while row[id] < top { id += 1 }
+                // a dash needs something after it
+                if !(id == MARKS - 1 && i == b - 1) { mark = WRITTEN[id].clone() }
+            }
+            out[i].w = if w.ends_with(mark) { w } else { "$w$mark" }
+        }
+        a = b
+    }
+    out
+}
+
+fn letter(c: u32) -> bool { std.text.is_alphabetic(std.text.Char(c)) }
+
+/// `w` with its first letter in upper case, unless it has one already ("iPhone").
+pub fn first_upper(w: str) -> str { if std.text.lower(w) == w { ears.text.cap(w) } else { w.clone() } }
+
+/// `w` in upper case where `up` is above 0. A word mostly is all lower, Title, UPPER or UPPERs: it
+/// becomes the nearest of them unless the model is sure.
+fn cased(w: str, up: [f32]) -> str {
+    let s = ears.text.scalars(w)
+    let ways = [0.0f32, 0.0, 0.0, 0.0]
+    let at: Vec<u64> = []
+    let plain = true
+    for i in 0..s.len() {
+        if letter(s[i]) && i < up.len() { at.push(i) }
+        if s[i] == 45 || s[i] == 39 || s[i] == 0x2019 { plain = false }
+    }
+    let n = at.len()
+    for k in 0..n {
+        let v = up[at[k]]
+        let big = v > 0.0
+        for way in 0u64..4 { if big != is_big(way, k, n) { ways[way] += v.abs() } }
+    }
+    // the last way is for words that end with an s
+    let many = if n >= 3 && (s[at[n - 1]] == 115 || s[at[n - 1]] == 83) { 4u64 } else { 3 }
+    let best: u64 = 0
+    for way in 1..many { if ways[way] < ways[best] { best = way } }
+    let snap = plain && n >= 2 && ways[best] < MIXED
+    let out = ""
+    let k: u64 = 0
+    for i in 0..s.len() {
+        let c = std.text.from_scalar(s[i])
+        if k < n && at[k] == i {
+            let big = if snap { is_big(best, k, n) } else { up[i] > 0.0 }
+            out.push(if big { std.text.upper(c) } else { std.text.lower(c) })
+            k += 1
+        } else { out.push(c) }
+    }
+    out
+}
+
+/// Is letter `k` of `n` in upper case, written all lower (0), Title (1), UPPER (2) or UPPERs (3)?
+fn is_big(way: u64, k: u64, n: u64) -> bool { way == 1 && k == 0 || way == 2 || way == 3 && k + 1 < n }
+
+test "marks the recognizer heard are kept apart" {
+    assert bare("why?") == ("why", "?")
+    assert bare("?!") == ("", "?!")
+    assert bare("a!b") == ("a!b", "")
+}
+
+test "capitals in the middle of a word need a sure model" {
+    assert cased("iphone", [-3.0, 3.0, -3.0, -3.0, -3.0, -3.0]) == "iPhone"
+    assert cased("okay", [-0.1, 0.2, -3.0, -3.0]) == "okay"
+    assert cased("urls", [2.0, 2.0, 2.0, -2.0]) == "URLs"
+    assert cased("o'brien", [2.0, 0.0, 0.1, -2.0, -2.0, -2.0, -2.0]) == "O'Brien"
+    assert first_upper("iPhone") == "iPhone" && first_upper("so,") == "So,"
+}

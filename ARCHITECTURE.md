@@ -28,7 +28,7 @@ UI-affecting collaborators are main-actor isolated. Blocking capture stop and na
 
 ## Personal Corrections
 
-The names and terms that enabled corrections write (`TranscriptPostProcessor.expectedWords`) also go to the engine through `Transcriber.expect(words:)`, applied before the next run. `blood/engine/ears/vocab.blood` keeps them as a tree of letters. While the Parakeet models and TinyASR search for the text, each letter that spells one makes it a little likelier; a text that turns out another word gives all of it back. Afterwards the words are written with the capitals they were given, except that a capital beginning a sentence stays. Without words, Parakeet keeps its faster one-text search.
+The names and terms that enabled corrections write (`TranscriptPostProcessor.expectedWords`) also go to the engine through `Transcriber.expect(words:)`, applied before the next run. `blood/engine/ears/vocab.blood` keeps them as a tree of letters. While the Parakeet models and TinyASR search for the text, each letter that spells one makes it a little likelier; a text that turns out another word gives all of it back. Afterwards the words are written with the capitals they were given (and joined when the model wrote one in two, "work tree"), except that a capital beginning a sentence stays. Without words, Parakeet keeps its faster one-text search.
 
 `TranscriptCorrectionStore` keeps a versioned, bounded JSON document under Application Support. The Corrections window validates and persists a replacement snapshot on a utility queue before `AppCoordinator` atomically publishes its precompiled `TranscriptPostProcessor`. The dictation path only snapshots the immutable processor and scans accepted text; it never reads settings, writes correction data, builds regular expressions, or recursively processes replacement output.
 
@@ -107,7 +107,7 @@ After 90 seconds without successful inference, key-down or system wake/screen un
 
 ## Native Boundary
 
-`blood/engine` is a trimmed copy of [blood-stt](https://github.com/forktheseguys/blood-stt), written in Blood. `script/build_engine.sh` compiles it with a pinned compiler to a static library that `build.sh` links into the app; there are no bundled dylibs apart from Sparkle's. It requires macOS 15. The engine picks the model from the file: gzip is TinyASR, anything else GGUF. Parakeet runs on the GPU; Cohere Transcribe 2 and TinyASR run on the CPU. TinyASR also uses the bundled `silero_vad.onnx`. The C interface (`blood/engine/capi.blood`) exports:
+`blood/engine` is a trimmed copy of [blood-stt](https://github.com/forktheseguys/blood-stt), written in Blood. `script/build_engine.sh` compiles it with a pinned compiler to a static library that `build.sh` links into the app; there are no bundled dylibs apart from Sparkle's. It requires macOS 15. The engine picks the model from the file: gzip is TinyASR, anything else GGUF. Parakeet runs on the GPU; Cohere Transcribe 2 and TinyASR run on the CPU. TinyASR also uses the bundled `silero_vad.onnx`. Its recognizer writes bare lower-case words; a second model in the same file (`ears/marks.blood`) then adds commas, full stops and capitals to the whole text. The C interface (`blood/engine/capi.blood`) exports:
 
 - `speakeasy_open`: loads a model, or returns 0 and the reason
 - `speakeasy_warm`: runs once so the first dictation is not slower
