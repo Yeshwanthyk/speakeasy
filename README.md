@@ -29,7 +29,7 @@ Speakeasy downloads the default model on first launch and checks its SHA-256 bef
 | Optional | [Cohere Transcribe 2 Nano](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) | 335 MB |
 | Optional | [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) | 33 MB |
 
-All transcribe English. The Parakeet models (CC-BY-4.0) run on the GPU; Cohere Transcribe 2 and TinyASR (both Apache-2.0) run on the CPU. Switch models in Settings.
+All transcribe English. The Parakeet models (CC-BY-4.0) and Cohere Transcribe 2 (Apache-2.0) run on the GPU; TinyASR (Apache-2.0) runs on the CPU. Switch models in Settings.
 
 ## Install
 
