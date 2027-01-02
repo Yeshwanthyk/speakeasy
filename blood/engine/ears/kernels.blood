@@ -58,6 +58,32 @@ struct Fours {
     };
 };
 
+// Like Fours, with one more bit a weight, kept apart.
+struct Fives {
+    static device const uchar* row(constant Job& p, device const uchar* a, uint m) { return a + m * p.a_row; }
+    struct Run {
+        device const uchar* w;
+        device const uchar* high;
+        float d, z;
+        uint by, bit;
+        Run(constant Job& p, device const uchar* r, uint k) {
+            r += k / 256 * 176;
+            const uint j = k % 256 / 32;
+            device const uchar* e = r + 4;
+            const uint up = j < 4 ? e[j] & 63 : (e[j + 4] & 15) | ((e[j - 4] >> 6) << 4);
+            const uint less = j < 4 ? e[j + 4] & 63 : (e[j + 4] >> 4) | ((e[j] >> 6) << 4);
+            d = *(device const half*)r * float(up);
+            z = *(device const half*)(r + 2) * float(less);
+            high = r + 16;
+            w = r + 48 + j / 2 * 32;
+            by = j % 2 * 4;
+            bit = j;
+        }
+        half one(uint o) const { return half(float(((w[o] >> by) & 15) | (((high[o] >> bit) & 1) << 4)) * d - z); }
+        half2 two(uint o) const { return half2(one(o), one(o + 1)); }
+    };
+};
+
 struct Sixes {
     static device const uchar* row(constant Job& p, device const uchar* a, uint m) { return a + m * p.a_row; }
     struct Run {
@@ -111,7 +137,7 @@ struct Whole {
     };
 };
 
-// c[t][n] = sum over k of a[n][k] b[t][k]: 32 of n and 32 of t a group of 32 threads. A block of 8 x 8 lies over
+// c[t][n] = sum over k of a[n][k] b[t][k]: 16 of n and 32 of t a group of 32 threads. A block of 8 x 8 lies over
 // the threads two values each, side by side: each thread reads its own two of every block. Blocks are named one
 // by one, since the compiler moves whole arrays of them to memory.
 #define EACH(M) M(0) M(1) M(2) M(3)
@@ -121,10 +147,10 @@ struct Whole {
 #define COLUMN(J) device const float* x##J = b + min(t0 + 8 * J, p.t - 1) * p.b_row; device const float* v##J = b + min(t0 + 8 * J + 1, p.t - 1) * p.b_row;
 #define RUN(I) const typename W::Run o##I(p, w##I, k);
 #define WEIGHTS(I) simdgroup_matrix<half, 8, 8> y##I; pair(y##I, o##I.two(u + e));
-#define TIMES(J) { simdgroup_matrix<X, 8, 8> z; pair(z, in ? vec<X, 2>(x##J[k + u], v##J[k + u]) : vec<X, 2>(0, 0)); ADD(0, J) ADD(1, J) ADD(2, J) ADD(3, J) }
+#define TIMES(J, ...) { simdgroup_matrix<X, 8, 8> z; pair(z, in ? vec<X, 2>(x##J[k + u], v##J[k + u]) : vec<X, 2>(0, 0)); ADD(0, J) ADD(1, J) __VA_ARGS__ }
 #define ADD(I, J) simdgroup_multiply_accumulate(s##I##J, y##I, z, s##I##J);
-#define EIGHT(U) { const uint u = U; const bool in = !loose || k + u + r < p.k; EACH(WEIGHTS) EACH(TIMES) }
-#define EIGHT_FEW(U) { const uint u = U; const bool in = !loose || k + u + r < p.k; EACH(WEIGHTS) TIMES(0) }
+#define EIGHT(U) { const uint u = U; const bool in = !loose || k + u + r < p.k; WEIGHTS(0) WEIGHTS(1) EACH(TIMES) }
+#define EIGHT_FEW(U) { const uint u = U; const bool in = !loose || k + u + r < p.k; EACH(WEIGHTS) TIMES(0, ADD(2, 0) ADD(3, 0)) }
 #define KEEPS(I) KEEP(I, 0) KEEP(I, 1) KEEP(I, 2) KEEP(I, 3)
 #define KEEP(I, J) keep(p, c, s, n0 + 8 * I, t0 + 8 * J, s##I##J);
 
@@ -135,14 +161,17 @@ static float bent(float v) {
     return 0.5f * v * (1.0f + (v < 0.0f ? -e : e));
 }
 
+static float smooth(float v) { return v / (1.0f + exp(-v)); }
+
 // What becomes of a product, all in one step: `more` 0, kept as it is; 1, shifted by s; 2, then bent; 3, shifted and
-// added to what is there; 4, scaled and kept as a half float.
+// added, times `by`, to what is there; 4, scaled and kept as a half float; 5, shifted, times what is there once that is bent
+// (SiLU).
 static void leave(constant Job& p, device float* c, device const float* s, uint n, uint t, float v) {
     if (n >= p.n || t >= p.t) return;
     const uint j = t * p.c_row + n;
     if (p.more == 4) { ((device half*)c)[j] = half(v * p.by); return; }
     if (p.more) v += s[n];
-    c[j] = p.more == 3 ? c[j] + v : p.more == 2 ? bent(v) : v;
+    c[j] = p.more == 3 ? c[j] + v * p.by : p.more == 2 ? bent(v) : p.more == 5 ? v * smooth(c[j]) : v;
 }
 static void keep(constant Job& p, device float* c, device const float* s, uint n, uint t, thread simdgroup_matrix<float, 8, 8>& m) {
     leave(p, c, s, n, t, m.thread_elements()[0]);
@@ -153,22 +182,23 @@ static void keep(constant Job& p, device float* c, device const float* s, uint n
 template <typename W, typename X, bool loose>
 void product(constant Job& p, device const uchar* a, device const float* b, device float* c, device const float* s, uint3 g, uint i) {
     const uint r = ((i >> 1) & 3) | ((i >> 2) & 4), e = ((i & 1) | ((i >> 2) & 2)) * 2;
-    const uint n0 = g.y * 32 + r, t0 = g.x * 32 + e;
+    const uint n0 = g.y * 16 + r, t0 = g.x * 32 + e;
     a += g.z * p.a_head * 4;
     b += g.z * p.b_head + r;
     c += g.z * p.c_head;
-    EACH(ROW)
+    ROW(0) ROW(1)
     EACH(COLUMN)
-    EACH(SUMS)
+    SUMS(0) SUMS(1)
     for (uint k = 0; k < p.k; k += 32) {
-        EACH(RUN)
+        RUN(0) RUN(1)
         EIGHT(0) EIGHT(8) EIGHT(16) EIGHT(24)
     }
-    EACH(KEEPS)
+    KEEPS(0) KEEPS(1)
 }
 
 kernel void product_bytes(ARGS) { product<Bytes, half, false>(p, a, b, c, s, g, i); }
 kernel void product_fours(ARGS) { product<Fours, half, false>(p, a, b, c, s, g, i); }
+kernel void product_fives(ARGS) { product<Fives, half, false>(p, a, b, c, s, g, i); }
 kernel void product_sixes(ARGS) { product<Sixes, half, false>(p, a, b, c, s, g, i); }
 kernel void product_halves(ARGS) { product<Halves, half, false>(p, a, b, c, s, g, i); }
 kernel void product_floats(ARGS) { product<Floats, float, true>(p, a, b, c, s, g, i); }
@@ -214,8 +244,30 @@ void few(constant Job& p, device const uchar* a, device const float* b, device f
     KEEP(0, 0) KEEP(1, 0) KEEP(2, 0) KEEP(3, 0)
 }
 
+// The same for one row, 4 of n a group: each thread adds up its own runs of 32 weights, so none waits for another.
+template <typename W>
+void lone(constant Job& p, device const uchar* a, device const float* b, device float* c, device const float* s, uint3 g, uint i) {
+    for (uint n = g.y * 4; n < min(g.y * 4 + 4, p.n); n++) {
+        device const uchar* w = W::row(p, a, n);
+        float sum = 0;
+        for (uint k = i * 32; k < p.k; k += 1024) {
+            const typename W::Run o(p, w, k);
+            for (uint e = 0; e < 32; e += 2) sum += dot(float2(o.two(e)), *(device const packed_float2*)(b + k + e));
+        }
+        sum = simd_sum(sum);
+        if (i == 0) leave(p, c, s, n, 0, sum);
+    }
+}
+
+kernel void lone_bytes(ARGS) { lone<Bytes>(p, a, b, c, s, g, i); }
+kernel void lone_fours(ARGS) { lone<Fours>(p, a, b, c, s, g, i); }
+kernel void lone_fives(ARGS) { lone<Fives>(p, a, b, c, s, g, i); }
+kernel void lone_sixes(ARGS) { lone<Sixes>(p, a, b, c, s, g, i); }
+kernel void lone_halves(ARGS) { lone<Halves>(p, a, b, c, s, g, i); }
+
 kernel void few_bytes(ARGS) { few<Bytes>(p, a, b, c, s, g, i); }
 kernel void few_fours(ARGS) { few<Fours>(p, a, b, c, s, g, i); }
+kernel void few_fives(ARGS) { few<Fives>(p, a, b, c, s, g, i); }
 kernel void few_sixes(ARGS) { few<Sixes>(p, a, b, c, s, g, i); }
 kernel void few_halves(ARGS) { few<Halves>(p, a, b, c, s, g, i); }
 
@@ -287,6 +339,9 @@ kernel void share(ARGS) {
     for (uint j = i; j < p.t; j += 32) y[j] *= by;
 }
 
+// What is below zero between the convolutions: `more` 0, dropped; 1, bent.
+static float kept(constant Job& p, float v) { return p.more ? smooth(v) : max(v, 0.0f); }
+
 // The first two convolutions at once. b: t rows of `wide` bands. s: 9 weights a channel, one shift a channel, then
 // for the second 9 rows of a weight a channel, and a shift. c: frames, bands, channels, one in four of each.
 kernel void first(ARGS) {
@@ -305,13 +360,13 @@ kernel void first(ARGS) {
             const int ta = 2 * tt + xx - 1, fa = 2 * ff + yy - 1;
             if (ta >= 0 && ta < int(p.t) && fa >= 0 && fa < int(p.wide)) u += b[uint(ta) * p.wide + uint(fa)] * w1[xx * 3 + yy];
         }
-        v += max(u, 0.0f) * w2[uint(x * 3 + y) * p.k];
+        v += kept(p, u) * w2[uint(x * 3 + y) * p.k];
     }
     c[j] = v;
 }
 
 // The third: each channel by itself, one frame and one band in two. b: t frames, `wide` bands, k channels, shifted by s
-// and cut at zero on the way in.
+// and cut at zero, or bent, on the way in.
 kernel void second(ARGS) {
     const uint j = g.x * 256 + i;
     if (j >= p.n) return;
@@ -322,17 +377,17 @@ kernel void second(ARGS) {
     for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++) {
         const int tt = int(2 * r) + x - 1, ff = int(2 * f) + y - 1;
         if (tt < 0 || tt >= int(p.t) || ff < 0 || ff >= int(p.wide)) continue;
-        v += max(b[(uint(tt) * p.wide + uint(ff)) * p.k + e] + s[e], 0.0f) * w[uint(x * 3 + y) * p.k];
+        v += kept(p, b[(uint(tt) * p.wide + uint(ff)) * p.k + e] + s[e]) * w[uint(x * 3 + y) * p.k];
     }
     c[j] = v;
 }
 
-// Shifted by s, cut at zero, and a channel after the other.
+// Shifted by s, cut at zero or bent, and a channel after the other.
 kernel void turned(ARGS) {
     const uint j = g.x * 256 + i;
     if (j >= p.n) return;
     const uint e = j % p.k, f = j / p.k % p.wide, r = j / p.k / p.wide;
-    c[(r * p.k + e) * p.wide + f] = max(b[j] + s[e], 0.0f);
+    c[(r * p.k + e) * p.wide + f] = kept(p, b[j] + s[e]);
 }
 
 // Three frames side by side for each row, one frame in `more`, channel by channel; silence past both ends.
@@ -508,5 +563,104 @@ kernel void pick(ARGS) {
     if (i != 0) return;
     w.piece = best;
     ((device uint*)c)[1024 + p.wide * 64 + g.x] = best;
+}
+
+// What only Cohere's needs. Each row of k brought to size 1, its mean left alone, and scaled (s). `more`: kept as half
+// floats. A group of 32 a row.
+static float size(constant Job& p, device const float* x, uint i) {
+    float sum = 0;
+    for (uint j = i; j < p.k; j += 32) sum += x[j] * x[j];
+    return 1.0f / sqrt(simd_sum(sum) / float(p.k) + 0.000000000244140625f);
+}
+static void put(constant Job& p, device float* c, uint j, float v) { if (p.more) ((device half*)c)[j] = half(v); else c[j] = v; }
+
+kernel void sized(ARGS) {
+    device const float* x = b + g.x * p.k;
+    const float by = size(p, x, i);
+    for (uint j = i; j < p.k; j += 32) put(p, c, g.x * p.k + j, x[j] * by * s[j]);
+}
+
+// The same for each of the n heads of a row, then turned by the row's place (a: cosines, then sines, a row a place).
+kernel void placed(ARGS) {
+    device const float* x = b + g.x * p.k;
+    device const float* turn = (device const float*)a + g.x / p.n * p.k;
+    const float by = size(p, x, i);
+    const uint h = p.k / 2;
+    for (uint j = i; j < h; j += 32) {
+        const float u = x[j] * by * s[j], v = x[h + j] * by * s[h + j];
+        put(p, c, g.x * p.k + j, u * turn[j] - v * turn[h + j]);
+        put(p, c, g.x * p.k + h + j, v * turn[j] + u * turn[h + j]);
+    }
+}
+
+// The weights of the pieces named in s, a row each.
+template <typename W>
+void named(constant Job& p, device const uchar* a, device float* c, device const uint* s, uint3 g, uint i) {
+    const uint j = g.x * 256 + i;
+    if (j >= p.n) return;
+    const uint e = j % p.k;
+    const typename W::Run o(p, W::row(p, a, s[j / p.k]), e / 32 * 32);
+    const half2 v = o.two(e % 32 / 2 * 2);
+    c[j] = e % 2 ? v.y : v.x;
+}
+
+kernel void named_bytes(ARGS) { named<Bytes>(p, a, c, (device const uint*)s, g, i); }
+kernel void named_sixes(ARGS) { named<Sixes>(p, a, c, (device const uint*)s, g, i); }
+kernel void named_halves(ARGS) { named<Halves>(p, a, c, (device const uint*)s, g, i); }
+
+// One head (g.y, of c_head) of one row (g.x) looks at `wide` rows of half floats (a), one more for each row after the
+// first when `more`: their keys, then their values, b_head further. They have a_head heads, each for some of those that
+// look. 128 values a head at most, 512 rows. A group of 256.
+kernel void face(ARGS) {
+    const uint n = p.wide + (p.more ? g.x : 0), u = i % 32 * 4, row = p.a_head * p.k;
+    device const half* keys = (device const half*)a + g.y * p.a_head / p.c_head * p.k;
+    device const half* values = keys + p.b_head;
+    device const float* x = b + (g.x * p.c_head + g.y) * p.k;
+    threadgroup float* shared = l + 512;
+    float top = -1e30f;
+    for (uint j = i; j < n; j += 256) {
+        float v = 0;
+        for (uint e = 0; e < p.k; e += 4) v += dot(*(device const float4*)(x + e), float4(*(device const half4*)(keys + j * row + e)));
+        l[j] = v * p.by;
+        top = max(top, l[j]);
+    }
+    top = simd_max(top);
+    if (u == 0) shared[q] = top;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint j = 0; j < 8; j++) top = max(top, shared[j]);
+    float sum = 0;
+    for (uint j = i; j < n; j += 256) {
+        l[j] = exp(l[j] - top);
+        sum += l[j];
+    }
+    sum = simd_sum(sum);
+    if (u == 0) shared[8 + q] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sum = 0;
+    for (uint j = 0; j < 8; j++) sum += shared[8 + j];
+    const bool mine = u < p.k;
+    threadgroup float4* part = (threadgroup float4*)(shared + 16);
+    float4 o = float4(0);
+    if (mine) for (uint j = q; j < n; j += 8) o += float4(*(device const half4*)(values + j * row + u)) * l[j];
+    part[q * 32 + u / 4] = o;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (q != 0 || !mine) return;
+    o = float4(0);
+    for (uint j = 0; j < 8; j++) o += part[j * 32 + u / 4];
+    *(device float4*)(c + (g.x * p.c_head + g.y) * p.k + u) = o / sum;
+}
+
+// The place of the largest of n, the first of two as large. A group of 256.
+kernel void likeliest(ARGS) {
+    float top = -1e30f, at = 0;
+    for (uint j = i; j < p.n; j += 256) if (b[j] > top) { top = b[j]; at = -float(j); }
+    const float all = simd_max(top);
+    at = simd_max(top == all ? at : -1e30f);
+    if (i % 32 == 0) { l[q] = all; l[8 + q] = at; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (i != 0) return;
+    top = l[0]; at = l[8];
+    for (uint j = 1; j < 8; j++) if (l[j] > top || (l[j] == top && l[8 + j] > at)) { top = l[j]; at = l[8 + j]; }
+    *(device uint*)c = uint(-at);
 }
 """

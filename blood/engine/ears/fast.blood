@@ -399,8 +399,8 @@ fn Sub.run(s: Sub, x: [f32], t: u64, f: u64) -> Vec<f32> needs { std.tasks.Tasks
     s.out.apply(flat, t0)
 }
 
-/// The bands of the sound every 10 ms, each brought to mean 0 and variance 1 over the whole piece.
-fn Ear.sounds(m: Ear, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+/// The bands of the sound every 10 ms, each brought to mean 0 and variance 1 over the whole piece, and how many rows.
+pub fn Ear.sounds(m: Ear, x: [f32]) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
     let n = x.len() / HOP
     let bins = m.bands.len()
     let out = Vec.filled<f32>(n * bins, 0.0)
@@ -418,7 +418,7 @@ fn Ear.sounds(m: Ear, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     }
     for j in 0..bins { wide[j] = 1.0 / ((wide[j] / (n - 1).to_f32()).sqrt() + 0.00001) }
     for i in 0..n { ears.num.times(mut out[i * bins..(i + 1) * bins], wide) }
-    out
+    (out, n)
 }
 
 /// Frame `i`, centred on sample 160 i, zeros past the ends.
@@ -444,12 +444,12 @@ fn Ear.frame(m: Ear, x: [f32], i: u64, mut out: [f32]) {
 /// The encoder's rows for the sound (rows of d), and how many.
 pub fn Ear.hear(m: Ear, sound: [f32]) -> (Vec<f32>, u64) needs { ears.card.Cards, std.tasks.Tasks } {
     let d = m.d
-    let bands = m.sounds(sound)
+    let (bands, n) = m.sounds(sound)
     if m.card.len() > 0 {
-        if ears.card.Cards.run(m.card[0], bands, sound.len() / HOP) is .Some(rows) { return (rows, rows.len() / d) }
+        if ears.card.Cards.run(m.card[0], bands, n) is .Some(rows) { return (rows, rows.len() / d) }
         return (Vec.new(), 0)
     }
-    let x = m.sub[0].run(bands, sound.len() / HOP, m.bands.len())
+    let x = m.sub[0].run(bands, n, m.bands.len())
     let t = x.len() / d
     if m.grow != 1.0 { ears.num.scale(mut x, m.grow) }
     // how frames are told apart, one way or the other
@@ -583,6 +583,9 @@ fn Fast.beam(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.
                 let y = s.out.apply_one(z)
                 let long = if s.long > 0 { best_of(y[s.blank + 1..]) } else { 0 }
                 let all = ears.num.log_sum_exp(y[0..s.blank + 1], ears.num.largest(y[0..s.blank + 1]))
+                // Silence where a piece is likelier costs a text once, and then nothing for the whole passage it left out:
+                // over many pieces that looks likelier than what was said. Only the wait for an expected word may do it.
+                let speaks = turn < MOST && x.at == 0 && ears.num.largest(y[0..s.blank]) > y[s.blank]
                 m.vocab.favour(x.at, mut y[0..s.blank + 1])
                 let quiet = x.logp + y[s.blank] - all
                 // the likeliest pieces, after the likeliest of all has said how far the others may be
@@ -596,6 +599,7 @@ fn Fast.beam(m: Fast, rows: [f32], t: u64) -> Vec<ears.model.Token> needs { std.
                         y[id] = -std.f32.MAX
                     }
                 }
+                if speaks { continue }
                 let n = Text { h: x.h.clone(), c: x.c.clone(), said: x.said.clone(), logp: quiet, toks: x.toks.clone(), waits: false, at: x.at }
                 put(mut later[std.num.min(i + std.num.max(long, 1), t)], n)
             }
